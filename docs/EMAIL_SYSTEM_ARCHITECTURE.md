@@ -175,10 +175,31 @@ delivery before composing a new copy. The queue keeps these rows visible for
 follow-up and excludes them from automatic retries and **Send now**.
 
 When upgrading, stop the old app and scheduler, apply
-`server/migrations/add_scheduled_email_delivery_unknown.sql`, then start the
+`server/migrations/add_scheduled_email_delivery_unknown.sql` followed by
+`server/migrations/bind_scheduled_mail_connections.sql`, then start the
 updated app and scheduler. The migration flags older in-flight and attempted
 queued or failed messages for verification. The old queue did not record enough
 information to determine whether those attempts reached SMTP.
+
+A queued message belongs to its original author and self-hosted mailbox
+connection. Relinking or deleting the mailbox, disabling it, removing its
+credentials, changing the member's provider selection, or losing active member
+access invalidates pending sends. Restoring access leaves those messages in
+**Mailbox access changed**. Their author can compose a new message. Upgrade
+also retires older queued messages whose original connection cannot be verified.
+
+The worker and **Send now** lock the mailbox, member and queue row during
+submission. A simultaneous relink or provider edit takes effect after an
+already-authorized submission finishes. Keep the app and worker configured
+with the same `DEFAULT_EMAIL_PROVIDER`. When changing that instance default
+away from self-hosted, stop both processes and clear inherited bindings before
+restarting them. This records the change even if the old default is later
+restored.
+
+```sql
+UPDATE scheduled_emails SET bound_member_id = NULL, bound_provider = NULL
+ WHERE bound_provider = 'instance_default' AND status IN ('scheduled','failed');
+```
 
 ## Verification Commands
 

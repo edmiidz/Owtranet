@@ -45,6 +45,7 @@ function makePool() {
 async function runOnce(db, emailManager, { apply = APPLY } = {}) {
   if (apply) {
     const unresolved = await sched.markStaleDeliveryUnknown(db);
+    await sched.markChangedConnections(db);
     if (unresolved) log(`marked ${unresolved} stale 'sending' row(s) as unconfirmed`);
   }
 

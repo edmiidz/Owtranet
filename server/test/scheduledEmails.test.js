@@ -7,6 +7,7 @@ const claimRow = {
   id: 1,
   attempts: 1,
   email_account_id: 3,
+  authorized_account_id: 3,
   email_address: 'sender@example.com',
   server_username: 'sender@example.com',
   email_password_encrypted: 'synthetic-fixture',
@@ -20,6 +21,11 @@ function submissionDb(row = claimRow, { failRecording = false } = {}) {
   const writes = [];
   return {
     writes,
+    async getConnection() { return this; },
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
     async execute(sql, params) {
       if (sql.startsWith('SELECT')) return [[row]];
       writes.push({ sql, params });
@@ -28,6 +34,14 @@ function submissionDb(row = claimRow, { failRecording = false } = {}) {
     },
   };
 }
+
+test('a claimed message with a missing mailbox binding becomes terminal before submission', async () => {
+  const db = submissionDb({ ...claimRow, authorized_account_id: null });
+  const mail = { sendEmail() { assert.fail('mailbox is unavailable'); } };
+  assert.equal((await scheduled.sendClaimed(db, mail, 1)).outcome, 'connection_changed');
+  assert.equal(db.writes.length, 1);
+  assert.match(db.writes[0].sql, /SET status = 'connection_changed'/);
+});
 
 test('SMTP acceptance records sent for the original attempt, including a late confirmation', async () => {
   const db = submissionDb();
@@ -50,6 +64,18 @@ test('failure to record an accepted submission never schedules another submissio
   assert.match(db.writes[1].sql, /SET status = 'delivery_unknown'/);
   assert.equal(db.writes[1].params[1], '<accepted@example.com>');
   assert.match(result.error, /SMTP accepted/);
+});
+
+test('a lost commit confirmation after SMTP acceptance keeps delivery unresolved', async (t) => {
+  t.mock.method(console, 'error', () => {});
+  const db = submissionDb();
+  db.commit = async () => { throw new Error('Lost connection'); };
+  let submissions = 0;
+  const mail = { async sendEmail() { submissions++; return { messageId: '<accepted@example.com>' }; } };
+  assert.equal((await scheduled.sendClaimed(db, mail, 1)).outcome, 'delivery_unknown');
+  assert.equal(submissions, 1);
+  assert.equal(db.writes.length, 1);
+  assert.match(db.writes[0].sql, /SET status = 'sent'/);
 });
 
 test('a connection loss during submission records unresolved delivery', async () => {
@@ -120,6 +146,8 @@ test('worker recovery leaves stale sends out of the due list', async (t) => {
   t.mock.method(console, 'log', () => {});
   const db = {
     async execute(sql) {
+      if (sql.includes('JSON_CONTAINS_PATH')) return [[]];
+      if (sql.includes("SET status = 'connection_changed'")) return [{ affectedRows: 0 }];
       assert.match(sql, /SET status = 'delivery_unknown'/);
       assert.match(sql, /WHERE status = 'sending' AND updated_at/);
       return [{ affectedRows: 1 }];

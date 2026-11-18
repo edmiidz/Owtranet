@@ -871,16 +871,12 @@ function generateSlug(title) {
 // Email Requests work for every provider: for an external one, approval records
 // users.company_email and the admin creates the mailbox in that provider's console.
 // users.email_provider NULL = instance default (DEFAULT_EMAIL_PROVIDER env).
-const EMAIL_PROVIDERS = ['self_hosted', 'microsoft_365', 'google_workspace'];
-const DEFAULT_EMAIL_PROVIDER = EMAIL_PROVIDERS.includes(process.env.DEFAULT_EMAIL_PROVIDER)
-  ? process.env.DEFAULT_EMAIL_PROVIDER
-  : 'self_hosted';
+const { EMAIL_PROVIDERS, DEFAULT_EMAIL_PROVIDER, isSelfHostedProvider } = require('./server/lib/emailProvider');
 const EMAIL_PROVIDER_OPTIONS = [
   { value: 'self_hosted', label: `${COMPANY_SHORT_NAME} Mail — self-hosted (Postfix/Dovecot mailbox + Nextcloud calendar)`, webmail: true },
   { value: 'microsoft_365', label: 'Microsoft 365 (Outlook + Exchange calendar)', webmail: false },
   { value: 'google_workspace', label: 'Google Workspace (Gmail + Google Calendar)', webmail: false },
 ];
-const isSelfHostedProvider = (provider) => (provider || DEFAULT_EMAIL_PROVIDER) === 'self_hosted';
 // Where an admin creates the mailbox for an approved request on an external provider,
 // and where the member signs in afterwards.
 const EXTERNAL_MAILBOX_PROVIDERS = {
@@ -11184,13 +11180,10 @@ async function getUserEmailConfig(userId) {
   // Webmail only exists for the self-hosted provider. A member who switched to
   // Microsoft 365 / Google Workspace keeps any legacy mailbox row but cannot
   // reach it from here until they switch back.
-  const [providerRows] = await db.execute('SELECT email_provider FROM users WHERE id = ?', [userId]);
-  if (providerRows.length === 0 || !isSelfHostedProvider(providerRows[0].email_provider)) {
-    return null;
-  }
   const [accounts] = await db.execute(
-    'SELECT * FROM server_email_accounts WHERE linked_user_id = ? AND server_status = "active"',
-    [userId]
+    `SELECT a.* FROM users u JOIN server_email_accounts a ON a.linked_user_id = u.id
+      WHERE u.id = ? AND a.server_status = 'active' AND COALESCE(u.email_provider, ?) = 'self_hosted'`,
+    [userId, DEFAULT_EMAIL_PROVIDER]
   );
   return accounts.length > 0 ? accounts[0] : null;
 }
@@ -11404,6 +11397,9 @@ app.post('/api/webmail/compose', authenticateToken, (req, res, next) => {
         attachments: emailAttachments,
         scheduledAt: parsed.date
       });
+      if (!id) {
+        return res.status(409).json({ error: 'Mailbox connection changed. Refresh before scheduling.' });
+      }
       return res.json({
         message: 'Email scheduled',
         scheduled: true,
@@ -11558,9 +11554,12 @@ app.post('/api/webmail/scheduled/:id/send-now', authenticateToken, async (req, r
     if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid id' });
     const mine = await scheduledEmails.getForUser(db, id, req.user.userId);
     if (!mine) return res.status(404).json({ error: 'Scheduled email not found' });
-    const claimed = await scheduledEmails.claim(db, id, ['scheduled', 'failed']);
+    const claimed = await scheduledEmails.claimForUser(db, id, req.user.userId);
     if (!claimed) return res.status(409).json({ error: 'This email cannot be sent in its current state' });
     const result = await scheduledEmails.sendClaimed(db, emailManager, id);
+    if (result.outcome === 'connection_changed') {
+      return res.status(409).json({ error: result.error, outcome: result.outcome });
+    }
     if (result.outcome === 'delivery_unknown') {
       return res.status(409).json({ error: 'Delivery could not be confirmed', details: result.error, outcome: result.outcome });
     }
