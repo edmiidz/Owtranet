@@ -16,6 +16,8 @@ const helmet = require('helmet');
 const rateLimit = require('express-rate-limit');
 const { body, validationResult } = require('express-validator');
 const { EmailManager, EmailCrypto } = require('./emailUtils');
+const mailboxSetup = require('./server/lib/mailboxProvisioning');
+const { isActiveMember } = mailboxSetup;
 const { analyzeDocument } = require('./utils/aiAnalyzer');
 const fieldCrypto = require('./utils/fieldCrypto');
 const { createAgentResponder, extractMentionTokens } = require('./server/lib/aiAgents');
@@ -2535,6 +2537,10 @@ app.post('/api/email-requests', authenticateToken, [
       requested_email = `${requested_email}@${COMPANY_EMAIL_DOMAIN}`;
     }
 
+    if (!mailboxSetup.mailboxAddress(requested_email, COMPANY_EMAIL_DOMAIN)) {
+      return res.status(400).json({ error: 'Choose a valid mailbox name on the configured company domain.' });
+    }
+
     // Check if email already exists
     const [existing] = await db.execute(
       'SELECT id FROM email_requests WHERE requested_email = ?',
@@ -2629,15 +2635,23 @@ View in admin panel: ${process.env.BASE_URL}/admin`;
 app.get('/api/email-requests', authenticateToken, async (req, res) => {
   try {
     let query = `
-      SELECT er.*, u.name as requester_name, u.email as requester_email,
-             COALESCE(u.email_provider, ?) as provider,
-             a.name as approver_name
+      SELECT er.id,er.user_id,er.requested_email,er.justification,er.status,er.approved_by,er.approved_at,er.created_at,
+             IF(er.status='rejected',er.rejection_reason,NULL) AS rejection_reason,
+             IF(p.state='ready' AND (sa.id IS NULL OR NOT (u.company_email <=> p.address)
+                OR u.active_mail_provider IS NULL OR COALESCE(NULLIF(u.active_mail_provider,'instance_default'),?) <> 'self_hosted'), 'needs_attention', p.state) AS provisioning_state,
+             p.step AS provisioning_step, IF(p.state='ready' AND sa.id IS NULL,
+               'Mailbox ownership or activation changed. Review the current account.', p.last_error) AS provisioning_error,
+             COALESCE(u.email_provider, ?) AS provider, u.name as requester_name, u.email as requester_email, a.name as approver_name
       FROM email_requests er
       JOIN users u ON er.user_id = u.id
       LEFT JOIN users a ON er.approved_by = a.id
+      LEFT JOIN mailbox_provisioning p ON p.request_id = er.id
+      LEFT JOIN server_email_accounts sa ON sa.id=p.account_id AND sa.server_status='active'
+        AND sa.connection_readiness=2 AND sa.service_auth_owner_id=er.user_id AND sa.linked_user_id=er.user_id AND p.user_id=er.user_id AND p.address=er.requested_email
+        AND sa.email_address=p.address AND sa.server_username=p.address
     `;
 
-    const params = [DEFAULT_EMAIL_PROVIDER];
+    const params = [DEFAULT_EMAIL_PROVIDER, DEFAULT_EMAIL_PROVIDER];
     
     // If not admin, only show user's own requests
     if (req.user.role !== 'admin') {
@@ -2656,449 +2670,70 @@ app.get('/api/email-requests', authenticateToken, async (req, res) => {
   }
 });
 
-// Approve/Reject email request
-app.put('/api/email-requests/:id', authenticateToken, requireAdmin, async (req, res) => {
+function mailboxRoutingSettings() {
+  return {
+    domain: COMPANY_EMAIL_DOMAIN,
+    defaultProvider: DEFAULT_EMAIL_PROVIDER,
+    externalProviders: EXTERNAL_MAILBOX_PROVIDERS,
+    reserved: [MAIL_SYSTEM_ADDRESS, process.env.RECEIPT_MAILBOX || `receipts@${COMPANY_EMAIL_DOMAIN}`].map(value => value.toLowerCase()),
+  };
+}
+
+function mailboxRoutingError(res, error, message) {
+  if (error instanceof mailboxSetup.SetupError) return res.status(error.status).json({ error: error.message });
+  console.error(message, error.code);
+  return res.status(500).json({ error: message });
+}
+
+function serializeRouting(handler) {
+  return async (req, res) => {
+    try {
+      await mailboxSetup.withRoutingLock(db, connection => handler(req, res, connection));
+    } catch (error) {
+      mailboxRoutingError(res, error, 'Could not complete the routing change.');
+    }
+  };
+}
+
+async function notifyMailboxReady(notify) {
+  if (!notify) return;
   try {
-    const { id } = req.params;
-    const { status, rejection_reason } = req.body;
-    
-    if (!['approved', 'rejected'].includes(status)) {
-      return res.status(400).json({ error: 'Invalid status' });
-    }
-    
-    // Get request details before updating
-    const [requests] = await db.execute(`
-      SELECT er.*, u.name as requester_name, u.email as requester_email,
-             u.email_provider as requester_email_provider
-      FROM email_requests er
-      JOIN users u ON er.user_id = u.id
-      WHERE er.id = ?
-    `, [id]);
+    const subject = `Your ${SITE_NAME} webmail is ready`;
+    const message = `Sign in to ${SITE_NAME} and open Webmail to use ${notify.address}.`;
+    await sendEmail(notify.email, subject, message, null);
+  } catch { console.error('Mailbox ready notification could not be submitted'); }
+}
 
-    if (requests.length === 0) {
-      return res.status(404).json({ error: 'Email request not found' });
-    }
-
-    const request = requests[0];
-    const provider = request.requester_email_provider || DEFAULT_EMAIL_PROVIDER;
-    const external = EXTERNAL_MAILBOX_PROVIDERS[provider];
-
-    if (status === 'approved' && external) {
-      const [taken] = await db.execute(
-        'SELECT id FROM users WHERE (company_email = ? OR email = ?) AND id <> ?',
-        [request.requested_email, request.requested_email, request.user_id]
-      );
-      if (taken.length > 0) {
-        return res.status(400).json({ error: `${request.requested_email} already belongs to another member` });
-      }
-    }
-
-    await db.execute(
-      `UPDATE email_requests 
-       SET status = ?, approved_by = ?, approved_at = NOW(), rejection_reason = ?
-       WHERE id = ?`,
-      [status, req.user.userId, rejection_reason || null, id]
-    );
-
-    // External provider (Google Workspace / Microsoft 365): nothing to provision on
-    // this server. Record the address on the member, tell them what happens next, and
-    // hand the admin the provider's console link — they create the mailbox there.
-    if (status === 'approved' && external) {
-      const requestedEmail = request.requested_email;
-      await db.execute(
-        'UPDATE users SET company_email = ?, company_email_created_at = NOW() WHERE id = ?',
-        [requestedEmail, request.user_id]
-      );
-
-      const memberMessage = `# 📧 Your @${COMPANY_EMAIL_DOMAIN} address is approved
-
-Hi ${request.requester_name}! Your request for **${requestedEmail}** has been approved.
-
-${COMPANY_NAME} email runs on **${external.name}**, so the mailbox is created there by an admin rather than on this intranet. You'll receive your ${external.name} sign-in details at your personal address (**${request.requester_email}**). Once you have them, sign in at ${external.signInUrl}.
-
-Your intranet account now shows ${requestedEmail} as your work address.`;
-
-      try {
-        await deliverDirectMessage(1, request.user_id, memberMessage);
-      } catch (dmError) {
-        console.error('Failed to send email request approval DM:', dmError);
-      }
-
-      console.log(`Email request ${id} approved for ${requestedEmail} (${provider}) — mailbox to be created in ${external.name}`);
-      return res.json({
-        message: `Request approved. Create ${requestedEmail} in ${external.name}: ${external.adminConsoleUrl}`,
-        account_created: false,
-        external_provider: provider,
-        external_provider_name: external.name,
-        admin_console_url: external.adminConsoleUrl,
-        requested_email: requestedEmail
-      });
-    }
-
-    // If approved, create the email account
-    // ⚠️ IMPORTANT: Read docs/EMAIL_SYSTEM_ARCHITECTURE.md before modifying this section
-    // Key rules: Use virtual mail users (no system users), email address format for paths,
-    // server_username = email address, consistent paths across Postfix/Dovecot/database
-    if (status === 'approved') {
-      const creationLog = [];
-      try {
-        const requestedEmail = request.requested_email;
-
-        console.log(`Starting email account creation for ${requestedEmail}`);
-        creationLog.push(`Starting email account creation for ${requestedEmail}`);
-
-        // Generate temporary password
-        const tempPassword = crypto.randomBytes(8).toString('hex');
-        creationLog.push(`Generated temporary password`);
-
-        // Note: We use virtual mail users (vmail uid/gid 5000), not system users
-        // All authentication goes through Dovecot's static passdb with shared password
-        // No system user creation needed - keeps things consistent with other email accounts
-
-        // Create mailbox directory with proper permissions (using vmail user for virtual mailboxes)
-        // Use email address format for mailbox path (matches Dovecot expectations)
-        console.log(`Creating mailbox directory for ${requestedEmail}...`);
-        creationLog.push(`Creating mailbox directory for ${requestedEmail}...`);
-        await execAsync(`sudo rm -f "/var/mail/${requestedEmail}"`); // Remove if it's a file
-        await execAsync(`sudo mkdir -p "/var/mail/${requestedEmail}/{cur,new,tmp}" && sudo chown -R vmail:vmail "/var/mail/${requestedEmail}" && sudo chmod -R 700 "/var/mail/${requestedEmail}"`);
-        creationLog.push(`✓ Mailbox directory created with proper Maildir structure and vmail ownership`);
-
-        // Add to virtual mailbox maps (use email address format, not username)
-        console.log(`Adding ${requestedEmail} to virtual mailbox maps...`);
-        creationLog.push(`Adding ${requestedEmail} to virtual mailbox maps...`);
-        await execAsync(`sudo bash -c 'echo "${requestedEmail}    ${requestedEmail}/" >> /etc/postfix/virtual_mailbox_maps && sudo postmap /etc/postfix/virtual_mailbox_maps'`);
-        creationLog.push(`✓ Added to virtual mailbox maps`);
-
-        // Remove any conflicting virtual aliases
-        console.log(`Removing conflicting aliases for ${requestedEmail}...`);
-        creationLog.push(`Removing conflicting aliases for ${requestedEmail}...`);
-        // Mailboxes used to belong to Linux users named <local part>-<MAIL_USER_SUFFIX>; drop any
-        // alias still pointing this address at one, or Postfix would route around the virtual mailbox.
-        const legacySystemUser = `${requestedEmail.split('@')[0]}-${MAIL_USER_SUFFIX}`;
-        await execAsync(`sudo sed -i '/^${requestedEmail}.*${legacySystemUser}$/d' /etc/postfix/virtual && sudo postmap /etc/postfix/virtual`);
-        creationLog.push(`✓ Conflicting aliases removed`);
-
-        // Reload Postfix
-        console.log(`Reloading Postfix configuration...`);
-        creationLog.push(`Reloading Postfix configuration...`);
-        await execAsync(`sudo systemctl reload postfix`);
-        creationLog.push(`✓ Postfix configuration reloaded`);
-        
-        console.log(`Virtual mailbox created for ${requestedEmail}`);
-
-        // Encrypt password for database storage (used by webmail)
-        const encryptedPassword = emailCrypto.encryptPassword(tempPassword);
-
-        // Add to database with encrypted password
-        // server_username = email address (virtual mail user, not system user)
-        await db.execute(`
-          INSERT INTO server_email_accounts (email_address, server_username, linked_user_id, server_status, email_password_encrypted)
-          VALUES (?, ?, ?, 'active', ?)
-        `, [requestedEmail, requestedEmail, request.user_id, encryptedPassword]);
-        
-        // Update user record
-        await db.execute(
-          'UPDATE users SET company_email = ?, company_email_created_at = NOW() WHERE id = ?',
-          [requestedEmail, request.user_id]
-        );
-        
-        // Send setup instructions via direct message
-        const setupInstructions = `# 📧 Your @${COMPANY_EMAIL_DOMAIN} Email is Ready!
-
-Hi ${request.requester_name}!
-
-Your request for **${requestedEmail}** has been approved and your email account is now active.
-
-## 📱 Email Setup Instructions
-
-### IMAP Settings (Recommended):
-- **Email**: ${requestedEmail}
-- **Username**: ${requestedEmail}
-- **Password**: \`${tempPassword}\`
-- **IMAP Server**: mail.${COMPANY_EMAIL_DOMAIN}
-- **IMAP Port**: 993 (SSL/TLS)
-- **SMTP Server**: mail.${COMPANY_EMAIL_DOMAIN}  
-- **SMTP Port**: 587 (STARTTLS)
-
-### 📧 Supported Email Clients:
-- iPhone/iPad Mail
-- Apple Mail (macOS)
-- Outlook
-- Thunderbird
-- Gmail app (add as "Other" account)
-
-### 📅 Calendar/CalDAV Access:
-Your Nextcloud Calendar account has also been created with the same credentials:
-- **URL**: https://calendar.${COMPANY_EMAIL_DOMAIN}
-- **Username**: ${requestedEmail.split('@')[0]}
-- **Password**: \`${tempPassword}\`
-
-### 🔐 Security Note:
-When you change your password on the Intranet, your email and calendar passwords will automatically sync.
-
-### 📞 Need Help?
-Contact an admin if you need assistance setting up your email client.
-
-**Welcome to the team!** 🎉`;
-
-        // Find or create conversation with user
-        const [conversations] = await db.execute(`
-          SELECT id FROM dm_conversations 
-          WHERE (user1_id = 1 AND user2_id = ?) OR (user1_id = ? AND user2_id = 1)
-        `, [request.user_id, request.user_id]);
-        
-        let conversationId;
-        if (conversations.length > 0) {
-          conversationId = conversations[0].id;
-        } else {
-          const [newConv] = await db.execute(
-            'INSERT INTO dm_conversations (user1_id, user2_id) VALUES (?, ?)',
-            [1, request.user_id]
-          );
-          conversationId = newConv.insertId;
-        }
-        
-        // Send setup message
-        const setupHtml = markdownToHtml(setupInstructions);
-        await db.execute(`
-          INSERT INTO direct_messages (conversation_id, sender_id, recipient_id, content, content_html)
-          VALUES (?, ?, ?, ?, ?)
-        `, [conversationId, 1, request.user_id, setupInstructions, setupHtml]);
-        
-        // Also send email notification with setup instructions
-        try {
-          const emailSubject = `Your @${COMPANY_EMAIL_DOMAIN} Email Account is Ready! 📧`;
-          const emailText = `Hi ${request.requester_name}!
-
-Your request for ${requestedEmail} has been approved and your email account is now active.
-
-EMAIL SETUP INSTRUCTIONS:
-
-IMAP Settings (Recommended):
-- Email: ${requestedEmail}
-- Username: ${requestedEmail}
-- Password: ${tempPassword}
-- IMAP Server: mail.${COMPANY_EMAIL_DOMAIN}
-- IMAP Port: 993 (SSL/TLS)
-- SMTP Server: mail.${COMPANY_EMAIL_DOMAIN}
-- SMTP Port: 587 (STARTTLS)
-
-Supported Email Clients:
-- iPhone/iPad Mail
-- Apple Mail (macOS)
-- Outlook
-- Thunderbird
-- Gmail app (add as "Other" account)
-
-Security Note: Please change your password after first login.
-
-Need help? Contact an admin for assistance.
-
-Welcome to the team!
-
-Best regards,
-${SITE_TEAM}`;
-
-          const emailHtml = `
-            <h2>Your @${COMPANY_EMAIL_DOMAIN} Email Account is Ready! 📧</h2>
-            <p>Hi ${request.requester_name}!</p>
-            <p>Your request for <strong>${requestedEmail}</strong> has been approved and your email account is now active.</p>
-            
-            <h3>📱 Email Setup Instructions</h3>
-            
-            <h4>IMAP Settings (Recommended):</h4>
-            <ul>
-              <li><strong>Email</strong>: ${requestedEmail}</li>
-              <li><strong>Username</strong>: ${requestedEmail}</li>
-              <li><strong>Password</strong>: <code>${tempPassword}</code></li>
-              <li><strong>IMAP Server</strong>: mail.${COMPANY_EMAIL_DOMAIN}</li>
-              <li><strong>IMAP Port</strong>: 993 (SSL/TLS)</li>
-              <li><strong>SMTP Server</strong>: mail.${COMPANY_EMAIL_DOMAIN}</li>
-              <li><strong>SMTP Port</strong>: 587 (STARTTLS)</li>
-            </ul>
-            
-            <h4>📧 Supported Email Clients:</h4>
-            <ul>
-              <li>iPhone/iPad Mail</li>
-              <li>Apple Mail (macOS)</li>
-              <li>Outlook</li>
-              <li>Thunderbird</li>
-              <li>Gmail app (add as "Other" account)</li>
-            </ul>
-            
-            <p><strong>🔐 Security Note:</strong> Please change your password after first login.</p>
-            <p><strong>📞 Need Help?</strong> Contact an admin for assistance.</p>
-            <p><strong>Welcome to the team!</strong> 🎉</p>
-            <hr>
-            <p>Best regards,<br>${SITE_TEAM}</p>
-          `;
-
-          // Send email notification
-          await sendEmail(request.requester_email, emailSubject, emailText, emailHtml);
-          console.log(`Setup email sent to ${request.requester_email}`);
-          
-        } catch (emailError) {
-          console.error('Failed to send email notification:', emailError);
-        }
-        
-        // Validate email delivery works by sending a test message
-        console.log(`Testing email delivery for ${requestedEmail}...`);
-        creationLog.push(`Testing email delivery for ${requestedEmail}...`);
-
-        // Create timestamp marker
-        await execAsync(`sudo touch /tmp/email_test_start`);
-
-        // Send test message
-        const testMessageId = `test-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        await execAsync(`echo 'Subject: Account Setup Complete - Test Message ${testMessageId}' | sudo -u ubuntu sendmail ${requestedEmail}`);
-        creationLog.push(`Test message sent with ID ${testMessageId}`);
-
-        // Wait 5 seconds for delivery
-        await new Promise(resolve => setTimeout(resolve, 5000));
-        creationLog.push(`Waited 5 seconds for delivery`);
-
-        // Check if the test message was delivered by looking for new files in the mailbox
-        const deliveryCheck = await execAsync(`sudo find "/var/mail/${requestedEmail}/new" "/var/mail/${requestedEmail}/cur" -type f -newer /tmp/email_test_start 2>/dev/null | wc -l || echo '0'`);
-        const deliveredCount = parseInt(deliveryCheck.stdout.trim());
-        
-        if (deliveredCount === 0) {
-          creationLog.push(`✗ Email delivery validation failed - no test message delivered`);
-          throw new Error(`Email delivery validation failed - no test message delivered to ${requestedEmail}. Creation log: ${creationLog.join(' | ')}`);
-        }
-        
-        console.log(`Email delivery validated successfully - ${deliveredCount} message(s) delivered`);
-        creationLog.push(`✓ Email delivery validated successfully - ${deliveredCount} message(s) delivered`);
-        
-        console.log(`Email account ${requestedEmail} created and validated successfully with password ${tempPassword}`);
-        creationLog.push(`✓ Email account ${requestedEmail} created and validated successfully`);
-
-        // Create Nextcloud/CalDAV account with the same password
-        try {
-          const nextcloudUsername = requestedEmail.split('@')[0];
-          console.log(`Creating Nextcloud account for ${nextcloudUsername}...`);
-          creationLog.push(`Creating Nextcloud account for ${nextcloudUsername}...`);
-
-          // Check if Nextcloud user already exists
-          try {
-            await execAsync(`sudo -u www-data php /var/www/nextcloud/occ user:info "${nextcloudUsername}" 2>/dev/null`);
-            // User exists - just reset password
-            await execAsync(`sudo OC_PASS='${tempPassword.replace(/'/g, "'\\''")}' -u www-data php /var/www/nextcloud/occ user:resetpassword --password-from-env "${nextcloudUsername}"`);
-            creationLog.push(`✓ Nextcloud user ${nextcloudUsername} already exists - password synced`);
-            console.log(`✅ Nextcloud password synced for existing user: ${nextcloudUsername}`);
-          } catch {
-            // User doesn't exist - create it
-            await execAsync(`sudo OC_PASS='${tempPassword.replace(/'/g, "'\\''")}' -u www-data php /var/www/nextcloud/occ user:add --password-from-env --display-name="${request.requester_name.replace(/"/g, '\\"')}" "${nextcloudUsername}"`);
-            creationLog.push(`✓ Nextcloud user ${nextcloudUsername} created`);
-            console.log(`✅ Nextcloud user created: ${nextcloudUsername}`);
-          }
-        } catch (nextcloudError) {
-          console.error(`Failed to create Nextcloud account:`, nextcloudError);
-          creationLog.push(`⚠ Nextcloud account creation failed (non-blocking): ${nextcloudError.message}`);
-          // Don't fail the entire process if Nextcloud creation fails
-        }
-
-      } catch (createError) {
-        console.error('Failed to create email account:', createError);
-        
-        // Update database to reflect email creation failure
-        await db.execute(`
-          UPDATE server_email_accounts 
-          SET server_status = 'creation_failed' 
-          WHERE email_address = ?
-        `, [request.requested_email]);
-        
-        // Update email request rejection reason to show creation failure
-        // Note: Keep status as 'approved' since admin approved it, but track failure in rejection_reason
-        await db.execute(`
-          UPDATE email_requests
-          SET rejection_reason = ?
-          WHERE id = ?
-        `, [`Email account creation failed: ${createError.message}`, id]);
-        
-        return res.status(500).json({ 
-          message: 'Request approved but email account creation failed',
-          error: createError.message,
-          account_created: false
-        });
-      }
-    }
-    
-    res.json({ 
-      message: `Request ${status}`,
-      account_created: status === 'approved' ? true : false
+// Approve or reject a member's email request.
+app.put('/api/email-requests/:id', authenticateToken, requireAdmin, async (req, res) => {
+  const id = Number(req.params.id);
+  const { status, rejection_reason } = req.body;
+  if (!Number.isSafeInteger(id) || id <= 0 || !['approved','rejected'].includes(status)) {
+    return res.status(400).json({ error: 'Invalid request ID or decision' });
+  }
+  try {
+    const result = await mailboxSetup.decide(db, {
+      id, adminId: req.user.userId, decision: status, reason: rejection_reason,
+      settings: mailboxRoutingSettings(),
+      login: address => mailboxSetup.verifyLogin(emailManager, address),
     });
+    const { notify, externalNotice, ...response } = result;
+    await notifyMailboxReady(notify);
+    if (externalNotice) {
+      const { userId, address, provider } = externalNotice;
+      try {
+        await deliverDirectMessage(1, userId, `Your ${address} request was approved. An administrator will create the mailbox in ${provider.name}. Sign in at ${provider.signInUrl} after receiving your setup details.`);
+      } catch (error) { console.error('Could not send the external mailbox approval notice', error.code); }
+    }
+    res.json(response);
   } catch (error) {
-    console.error('Update email request error:', error);
-    res.status(500).json({ error: 'Failed to update request' });
+    if (error instanceof mailboxSetup.SetupError) return res.status(error.status).json({ error: error.message });
+    console.error('Mailbox approval failed', error.code);
+    res.status(500).json({ error: 'Could not update mailbox setup. Reload the request before retrying.' });
   }
 });
 
-/*
-// TEMPORARILY DISABLED - COMPLEX NOTIFICATION CODE
-// Will re-enable after fixing core issue
 
-    // Get request and user details for notification
-    const [requests] = await db.execute(`
-      SELECT er.user_id, er.requested_email, u.name, u.email 
-      FROM email_requests er
-      JOIN users u ON er.user_id = u.id
-      WHERE er.id = ?
-    `, [id]);
-    
-    if (requests.length > 0) {
-      const request = requests[0];
-      
-      // Database notification
-      await db.execute(
-        'INSERT INTO notifications (user_id, type, title, message) VALUES (?, ?, ?, ?)',
-        [
-          request.user_id,
-          'email_request_' + status,
-          `Email Request ${status === 'approved' ? 'Approved' : 'Rejected'}`,
-          `Your request for ${request.requested_email} has been ${status}`
-        ]
-      );
-
-      // Send email confirmation
-      try {
-        const emailSubject = `Email Request ${status === 'approved' ? 'Approved' : 'Rejected'} - ${SITE_NAME}`;
-        const emailText = status === 'approved' 
-          ? `Great news! Your request for ${request.requested_email} has been approved.
-
-Please contact your system administrator to complete the email setup.
-
-Best regards,
-${SITE_TEAM}`
-          : `Your request for ${request.requested_email} has been rejected.
-
-${rejection_reason ? `Reason: ${rejection_reason}` : ''}
-
-You can submit a new request with additional justification if needed.
-
-Best regards,
-${SITE_TEAM}`;
-
-        const emailHtml = status === 'approved'
-          ? `<h2>Email Request Approved! 🎉</h2>
-             <p>Great news! Your request for <strong>${request.requested_email}</strong> has been approved.</p>
-             <p>Please contact your system administrator to complete the email setup.</p>
-             <hr>
-             <p>Best regards,<br>${SITE_TEAM}</p>`
-          : `<h2>Email Request Update</h2>
-             <p>Your request for <strong>${request.requested_email}</strong> has been rejected.</p>
-             ${rejection_reason ? `<p><strong>Reason:</strong> ${rejection_reason}</p>` : ''}
-             <p>You can submit a new request with additional justification if needed.</p>
-             <p><a href="${process.env.BASE_URL}/email-request">Submit New Request</a></p>
-             <hr>
-             <p>Best regards,<br>${SITE_TEAM}</p>`;
-
-        // await sendEmail(request.email, emailSubject, emailText, emailHtml);
-        console.log(`Email notification skipped for debugging - ${status} request for ${request.email}`);
-      } catch (emailError) {
-        console.error('Failed to send confirmation email:', emailError);
-        // Don't fail the request if email fails
-      }
-*/
 
 // ===================== EMAIL MANAGEMENT ENDPOINTS =====================
 
@@ -3116,14 +2751,12 @@ app.get('/api/admin/email/server-accounts', authenticateToken, requireAdmin, asy
       serverAccounts = stdout.trim().split('\n').filter(account => account.trim());
     } catch (sshError) {
       console.warn('SSH to mail server failed, using local accounts:', sshError.message);
-      // Fallback to local system users if SSH fails
-      const { stdout } = await execAsync(`getent passwd | grep -- "-${MAIL_USER_SUFFIX}$" | cut -d: -f1`);
-      serverAccounts = stdout.trim().split('\n').filter(account => account.trim());
     }
 
-    // Sync server accounts with database
+    // Refresh known legacy accounts and discover legacy orphans. Retired
+    // accounts retain an inactive row so an OS user cannot be rediscovered.
     for (const serverUsername of serverAccounts) {
-      const emailAddress = serverUsername.replace(`-${COMPANY_SHORT_NAME.toLowerCase()}`, '') + `@${COMPANY_EMAIL_DOMAIN}`;
+      const emailAddress = serverUsername.slice(0, -(MAIL_USER_SUFFIX.length + 1)) + `@${COMPANY_EMAIL_DOMAIN}`;
       
       // Check disk usage
       let diskUsage = 0;
@@ -3159,7 +2792,9 @@ app.get('/api/admin/email/server-accounts', authenticateToken, requireAdmin, asy
 
     // Get comprehensive view from database
     const [accounts] = await db.execute(`
-      SELECT * FROM email_management_overview ORDER BY email_address
+      SELECT v.*,a.linked_user_id,a.routing_state FROM email_management_overview v
+      JOIN server_email_accounts a ON a.id=v.id
+      WHERE a.routing_state <> 'retired' ORDER BY v.email_address
     `);
 
     res.json(accounts);
@@ -3225,16 +2860,6 @@ app.get('/api/admin/email/health-check', authenticateToken, requireAdmin, async 
       healthResults.push(health);
     }
 
-    // Update database with health status
-    for (const result of healthResults) {
-      const status = (result.mailbox_exists && result.postfix_mapping && result.delivery_test === 'success') ? 'healthy' : 'unhealthy';
-      await db.execute(`
-        UPDATE server_email_accounts 
-        SET server_status = ?, updated_at = NOW() 
-        WHERE email_address = ?
-      `, [status, result.email_address]);
-    }
-
     res.json({
       checked_at: new Date().toISOString(),
       total_accounts: healthResults.length,
@@ -3248,116 +2873,17 @@ app.get('/api/admin/email/health-check', authenticateToken, requireAdmin, async 
   }
 });
 
-// Repair broken email account
+// Repair an existing self-hosted account using the same host lock as creation.
 app.post('/api/admin/email/repair/:email_address', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const { email_address } = req.params;
-    
-    // Get account details
-    const [accounts] = await db.execute(`
-      SELECT * FROM server_email_accounts WHERE email_address = ?
-    `, [email_address]);
-    
-    if (accounts.length === 0) {
-      return res.status(404).json({ error: 'Email account not found' });
-    }
-    
-    const account = accounts[0];
-    const { server_username } = account;
-    const repairLog = [];
-
-    try {
-      // Step 1: Ensure mailbox directory exists with correct structure
-      repairLog.push('Creating/fixing mailbox directory...');
-      await execAsync(`sudo rm -f /var/mail/${server_username}`); // Remove if it's a file
-      await execAsync(`sudo mkdir -p /var/mail/${server_username}/{cur,new,tmp}`);
-      await execAsync(`sudo chown -R vmail:vmail /var/mail/${server_username}`);
-      await execAsync(`sudo chmod -R 700 /var/mail/${server_username}`);
-      repairLog.push('✓ Mailbox directory created with proper permissions');
-
-      // Step 2: Ensure virtual mailbox mapping exists
-      repairLog.push('Checking/adding virtual mailbox mapping...');
-      try {
-        await execAsync(`grep -q '^${email_address}' /etc/postfix/virtual_mailbox_maps`);
-        repairLog.push('✓ Virtual mailbox mapping already exists');
-      } catch {
-        await execAsync(`sudo bash -c 'echo \"${email_address}    ${server_username}/\" >> /etc/postfix/virtual_mailbox_maps && sudo postmap /etc/postfix/virtual_mailbox_maps'`);
-        repairLog.push('✓ Virtual mailbox mapping added');
-      }
-
-      // Step 3: Remove conflicting virtual aliases
-      repairLog.push('Removing conflicting virtual aliases...');
-      const aliasRemoved = await execAsync(`sudo sed -i '/^${email_address}.*${server_username}$/d' /etc/postfix/virtual && sudo postmap /etc/postfix/virtual`);
-      repairLog.push('✓ Conflicting aliases removed');
-
-      // Step 4: Reload Postfix
-      repairLog.push('Reloading Postfix configuration...');
-      await execAsync(`sudo systemctl reload postfix`);
-      repairLog.push('✓ Postfix configuration reloaded');
-
-      // Step 5: Test delivery
-      repairLog.push('Testing email delivery...');
-      await execAsync(`sudo touch /tmp/repair_test_start`);
-      const testId = `repair-${Date.now()}`;
-      await execAsync(`echo 'Subject: Repair Test ${testId}' | sudo -u ubuntu sendmail ${email_address}`);
-      
-      await new Promise(resolve => setTimeout(resolve, 5000));
-      
-      const { stdout: deliveredCount } = await execAsync(`sudo find /var/mail/${server_username}/new /var/mail/${server_username}/cur -type f -newer /tmp/repair_test_start 2>/dev/null | wc -l || echo '0'`);
-      
-      if (parseInt(deliveredCount.trim()) > 0) {
-        repairLog.push('✓ Email delivery test successful');
-        
-        // Update database status
-        await db.execute(`
-          UPDATE server_email_accounts 
-          SET server_status = 'active', updated_at = NOW() 
-          WHERE email_address = ?
-        `, [email_address]);
-        
-        repairLog.push('✓ Database status updated to active');
-        
-        res.json({
-          success: true,
-          message: 'Email account repaired successfully',
-          email_address,
-          repair_log: repairLog
-        });
-      } else {
-        repairLog.push('✗ Email delivery test failed');
-        res.status(500).json({
-          success: false,
-          message: 'Repair completed but delivery test failed',
-          email_address,
-          repair_log: repairLog
-        });
-      }
-
-    } catch (repairError) {
-      repairLog.push(`✗ Repair failed: ${repairError.message}`);
-      
-      // Update database to reflect repair failure
-      await db.execute(`
-        UPDATE server_email_accounts 
-        SET server_status = 'repair_failed', updated_at = NOW() 
-        WHERE email_address = ?
-      `, [email_address]);
-
-      res.status(500).json({
-        success: false,
-        message: 'Email account repair failed',
-        email_address,
-        error: repairError.message,
-        repair_log: repairLog
-      });
-    }
-
+    res.json(await mailboxSetup.repair(db, req.params.email_address, {
+      settings: mailboxRoutingSettings(),
+      login: (target, address) => mailboxSetup.verifyLogin(emailManager, target, address),
+    }));
   } catch (error) {
-    console.error('Repair endpoint error:', error);
-    res.status(500).json({ error: 'Failed to repair email account' });
+    mailboxRoutingError(res, error, 'Could not repair the mailbox route.');
   }
 });
-
 
 // Check email username availability
 app.post('/api/email/check-availability', authenticateToken, [
@@ -3399,127 +2925,62 @@ app.post('/api/email/check-availability', authenticateToken, [
   }
 });
 
-// Create email account with user-chosen username
+// Admin-created virtual mailboxes use the same workflow as approvals.
 app.post('/api/admin/email/create-account', authenticateToken, requireAdmin, [
-  body('user_id').isInt(),
-  body('username').matches(/^[a-zA-Z0-9._\-]+$/).isLength({ min: 2, max: 20 }),
-  body('password').isLength({ min: 8 })
+  body('user_id').isInt({ min: 1 }).toInt(),
+  body('username').matches(/^[a-zA-Z0-9._\-]+$/).isLength({ min: 2, max: 20 })
 ], async (req, res) => {
   const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
-  }
-
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+  const { user_id: userId, username } = req.body;
+  const address = mailboxSetup.mailboxAddress(`${username}@${COMPANY_EMAIL_DOMAIN}`, COMPANY_EMAIL_DOMAIN);
   try {
-    const { user_id, username, password } = req.body;
-    const emailAddress = `${username}@${COMPANY_EMAIL_DOMAIN}`;
-    const serverUsername = `${username}-${MAIL_USER_SUFFIX}`;
-
-    // Verify availability
-    const [existing] = await db.execute(
-      'SELECT id FROM server_email_accounts WHERE email_address = ? OR server_username = ?',
-      [emailAddress, serverUsername]
-    );
-
-    if (existing.length > 0) {
-      return res.status(400).json({ error: 'Email address already exists' });
-    }
-
-    // Create system user
-    const hashedPassword = await bcrypt.hash(password, 12);
-    await execAsync(`sudo useradd -m -s /bin/bash ${serverUsername}`);
-    await execAsync(`echo '${serverUsername}:${password}' | sudo chpasswd`);
-
-    // Add to database
-    const [result] = await db.execute(`
-      INSERT INTO server_email_accounts (email_address, server_username, linked_user_id, server_status)
-      VALUES (?, ?, ?, 'active')
-    `, [emailAddress, serverUsername, user_id]);
-
-    // Update user record
-    await db.execute(
-      'UPDATE users SET company_email = ?, email_server_status = ? WHERE id = ?',
-      [emailAddress, 'active', user_id]
-    );
-
-    // Log the action
-    await db.execute(`
-      INSERT INTO email_account_logs (email_address, action, performed_by, details)
-      VALUES (?, 'created', ?, ?)
-    `, [emailAddress, req.user.userId, JSON.stringify({ server_username: serverUsername })]);
-
-    // Notify user
-    await db.execute(
-      'INSERT INTO notifications (user_id, type, title, message, data) VALUES (?, ?, ?, ?, ?)',
-      [
-        user_id,
-        'email_created',
-        'Email Account Created',
-        `Your @${COMPANY_EMAIL_DOMAIN} email account ${emailAddress} has been created`,
-        JSON.stringify({ email: emailAddress, setup_required: true })
-      ]
-    );
-
-    res.status(201).json({ 
-      message: 'Email account created successfully',
-      email_address: emailAddress,
-      account_id: result.insertId
+    const { notify, ...result } = await mailboxSetup.decide(db, {
+      userId, requestedAddress: address, decision: 'approved', adminId: req.user.userId,
+      settings: mailboxRoutingSettings(), login: value => mailboxSetup.verifyLogin(emailManager, value),
     });
+    await notifyMailboxReady(notify);
+    res.status(notify ? 201 : 200).json({ ...result, email_address: address });
   } catch (error) {
-    console.error('Create account error:', error);
-    res.status(500).json({ error: 'Failed to create email account' });
+    mailboxRoutingError(res, error, 'Could not create the mailbox. Retry the same request to resume setup.');
   }
 });
 
-// Link orphaned account to user
+// Link a legacy orphan. A verified managed mailbox retains its owner.
 app.post('/api/admin/email/link-account', authenticateToken, requireAdmin, [
-  body('account_id').isInt(),
-  body('user_id').isInt()
-], async (req, res) => {
+  body('account_id').isInt({ min: 1 }).toInt(),
+  body('user_id').isInt({ min: 1 }).toInt()
+], serializeRouting(async (req, res, cx) => {
   const errors = validationResult(req);
-  if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
-  }
-
+  if (!errors.isEmpty()) return res.status(400).json({ errors: errors.array() });
+  const { account_id: accountId, user_id: userId } = req.body;
+  await cx.beginTransaction();
   try {
-    const { account_id, user_id } = req.body;
-
-    // Get account details
-    const [accounts] = await db.execute(
-      'SELECT email_address FROM server_email_accounts WHERE id = ?',
-      [account_id]
-    );
-
-    if (accounts.length === 0) {
-      return res.status(404).json({ error: 'Email account not found' });
+    const [[account]] = await cx.execute('SELECT * FROM server_email_accounts WHERE id=? FOR UPDATE', [accountId]);
+    const [[owner]] = await cx.execute('SELECT account_type,role,company_email,email_provider FROM users WHERE id=? FOR UPDATE', [userId]);
+    if (!account || !owner) throw new mailboxSetup.SetupError(404, 'Mailbox or member not found.');
+    const [[reservation]] = await cx.execute('SELECT request_id FROM mailbox_provisioning WHERE address=? OR user_id=?', [account.email_address, userId]);
+    const [[other]] = await cx.execute('SELECT id FROM server_email_accounts WHERE linked_user_id=? AND id<>? LIMIT 1', [userId, accountId]);
+    if (account.routing_state !== 'normal' || account.service_auth_owner_id || reservation || other ||
+        (account.linked_user_id && account.linked_user_id !== userId) ||
+        account.server_status !== 'active' || !isActiveMember(owner) || !isSelfHostedProvider(owner.email_provider) ||
+        (owner.company_email && owner.company_email !== account.email_address)) {
+      throw new mailboxSetup.SetupError(409, 'Only an active legacy orphan can be linked to an eligible member without another mailbox.');
     }
-
-    const emailAddress = accounts[0].email_address;
-
-    // Link account
-    await db.execute(
-      'UPDATE server_email_accounts SET linked_user_id = ? WHERE id = ?',
-      [user_id, account_id]
-    );
-
-    // Update user record
-    await db.execute(
-      'UPDATE users SET company_email = ?, email_server_status = ? WHERE id = ?',
-      [emailAddress, 'active', user_id]
-    );
-
-    // Log the action
-    await db.execute(`
-      INSERT INTO email_account_logs (email_address, action, performed_by, details)
-      VALUES (?, 'linked', ?, ?)
-    `, [emailAddress, req.user.userId, JSON.stringify({ linked_user_id: user_id })]);
-
-    res.json({ message: 'Account linked successfully' });
+    await cx.execute('UPDATE server_email_accounts SET linked_user_id=? WHERE id=?', [userId, accountId]);
+    await cx.execute("UPDATE users SET company_email=?,email_server_status='active' WHERE id=?", [account.email_address, userId]);
+    await cx.execute(`INSERT INTO email_account_logs (email_address,action,performed_by,details)
+      VALUES (?,'linked',?,?)`, [account.email_address, req.user.userId, JSON.stringify({ linked_user_id: userId })]);
+    await cx.commit();
   } catch (error) {
-    console.error('Link account error:', error);
-    res.status(500).json({ error: 'Failed to link account' });
+    await cx.rollback();
+    throw error;
   }
-});
+  let aliasSyncPending = false;
+  try { await mailboxSetup.syncMemberAliases(cx, userId); }
+  catch { aliasSyncPending = true; }
+  res.json({ message: 'Account linked successfully', alias_sync_pending: aliasSyncPending });
+}));
 
 // Mail server health check
 app.get('/api/admin/email/server-status', authenticateToken, requireAdmin, async (req, res) => {
@@ -3600,6 +3061,16 @@ app.get('/api/admin/groups', authenticateToken, requireAdmin, async (req, res) =
 });
 
 // Create new group
+async function reconcileGroupAlias(cx, groupId) {
+  try {
+    await mailboxSetup.syncGroupAlias(cx, groupId);
+    return false;
+  } catch (error) {
+    console.error('Group alias needs synchronization', groupId, error.code);
+    return true;
+  }
+}
+
 app.post('/api/admin/groups', authenticateToken, requireAdmin, [
   body('name').matches(/^[a-zA-Z0-9_\-]+$/).isLength({ min: 2, max: 50 }),
   body('display_name').isLength({ min: 2, max: 100 }),
@@ -3613,7 +3084,7 @@ app.post('/api/admin/groups', authenticateToken, requireAdmin, [
     }
     return true;
   })
-], async (req, res) => {
+], serializeRouting(async (req, res, db) => {
   console.log('Group creation request body:', req.body);
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -3640,24 +3111,21 @@ app.post('/api/admin/groups', authenticateToken, requireAdmin, [
       return res.status(400).json({ error: 'Group name or email alias already exists' });
     }
 
-    // Check if email alias is available on the system
     if (email_alias) {
-      const username = email_alias.split('@')[0];
-      const serverUsername = `${username}-${MAIL_USER_SUFFIX}`;
-      
-      try {
-        await execAsync(`getent passwd ${serverUsername}`);
-        return res.status(400).json({ error: 'Email alias conflicts with existing system user' });
-      } catch (getentError) {
-        // Good - user doesn't exist
+      const address = mailboxSetup.mailboxAddress(email_alias, COMPANY_EMAIL_DOMAIN);
+      if (!address || mailboxRoutingSettings().reserved.includes(address)) {
+        return res.status(400).json({ error: 'Choose a valid, unreserved address on the company domain.' });
       }
+      const [[mailbox]] = await db.execute(`SELECT email_address FROM server_email_accounts WHERE email_address=?
+        UNION ALL SELECT address FROM mailbox_provisioning WHERE address=? LIMIT 1`, [address, address]);
+      if (mailbox) return res.status(409).json({ error: 'Alias conflicts with an existing mailbox or reservation.' });
     }
 
     // Create the group
     const [result] = await db.execute(`
       INSERT INTO \`groups\` (name, display_name, description, email_alias, created_by)
       VALUES (?, ?, ?, ?, ?)
-    `, [name, display_name, description, email_alias || null, req.user.userId]);
+    `, [name, display_name, description ?? null, email_alias || null, req.user.userId]);
     
     const groupId = result.insertId;
 
@@ -3669,39 +3137,18 @@ app.post('/api/admin/groups', authenticateToken, requireAdmin, [
       `, [groupId, userId, req.user.userId]);
     }
 
-    // If this group has an email alias, create the email account and alias
-    if (email_alias) {
-      try {
-        // Get company emails for group members (fallback to personal email if none)
-        const [memberEmails] = await db.execute(`
-          SELECT COALESCE(company_email, email) as email FROM users WHERE id IN (${members.map(() => '?').join(',')})
-        `, members);
-        
-        const emailList = memberEmails.map(row => row.email).join(', ');
-        
-        // Update Postfix virtual alias map on correct mail server
-        const aliasLine = `${email_alias}        ${emailList}`;
-        
-        await execAsync(`sudo bash -c 'echo \\"${aliasLine}\\" >> /etc/postfix/virtual && sudo postmap /etc/postfix/virtual && sudo systemctl reload postfix'`);
-        
-        console.log(`Email alias ${email_alias} created on mail server for group`);
-        
-      } catch (emailError) {
-        console.error('Email alias creation failed:', emailError);
-        // Don't fail the group creation, just log the error
-      }
-    }
+    const aliasSyncPending = await reconcileGroupAlias(db, groupId);
 
     res.json({ 
       id: groupId, 
       message: 'Group created successfully',
-      email_alias: email_alias
+      email_alias, alias_sync_pending: aliasSyncPending
     });
   } catch (error) {
     console.error('Create group error:', error);
     res.status(500).json({ error: 'Failed to create group' });
   }
-});
+}));
 
 // Get group members
 app.get('/api/admin/groups/:groupId/members', authenticateToken, requireAdmin, async (req, res) => {
@@ -3729,7 +3176,7 @@ app.get('/api/admin/groups/:groupId/members', authenticateToken, requireAdmin, a
 app.post('/api/admin/groups/:groupId/members', authenticateToken, requireAdmin, [
   body('user_id').isInt(),
   body('role').optional().isIn(['member', 'moderator', 'admin'])
-], async (req, res) => {
+], serializeRouting(async (req, res, db) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
@@ -3755,41 +3202,16 @@ app.post('/api/admin/groups/:groupId/members', authenticateToken, requireAdmin, 
       VALUES (?, ?, ?, ?)
     `, [groupId, user_id, role, req.user.userId]);
 
-    // Update email alias if group has one
-    const [group] = await db.execute('SELECT email_alias FROM \`groups\` WHERE id = ?', [groupId]);
-    if (group.length > 0 && group[0].email_alias) {
-      try {
-        // Get all current members for the alias update
-        const [allMembers] = await db.execute(`
-          SELECT COALESCE(u.company_email, u.email) as email FROM group_members gm
-          JOIN users u ON gm.user_id = u.id
-          WHERE gm.group_id = ?
-        `, [groupId]);
-        
-        const memberEmails = allMembers.map(m => m.email).join(', ');
-        
-        // Update Postfix virtual alias on correct mail server
-        const aliasLine = `${group[0].email_alias}        ${memberEmails}`;
-        
-        // Remove existing alias and add updated one on mail server
-        await execAsync(`sudo bash -c 'grep -v \\"^${group[0].email_alias}\\" /etc/postfix/virtual > /tmp/virtual_clean && echo \\"${aliasLine}\\" >> /tmp/virtual_clean && sudo mv /tmp/virtual_clean /etc/postfix/virtual && sudo postmap /etc/postfix/virtual && sudo systemctl reload postfix'`);
-        
-        console.log(`Email alias ${group[0].email_alias} updated on mail server`);
-        
-      } catch (emailError) {
-        console.error('Email alias update failed:', emailError);
-      }
-    }
-
-    res.json({ message: 'Member added successfully' });
+    const aliasSyncPending = await reconcileGroupAlias(db, groupId);
+    res.json({ message: 'Member added successfully', alias_sync_pending: aliasSyncPending });
   } catch (error) {
     console.error('Add group member error:', error);
     res.status(500).json({ error: 'Failed to add member to group' });
   }
-});
+}));
 
 // Remove member from group
-app.delete('/api/admin/groups/:groupId/members/:userId', authenticateToken, requireAdmin, async (req, res) => {
+app.delete('/api/admin/groups/:groupId/members/:userId', authenticateToken, requireAdmin, serializeRouting(async (req, res, db) => {
   try {
     const { groupId, userId } = req.params;
     
@@ -3799,45 +3221,20 @@ app.delete('/api/admin/groups/:groupId/members/:userId', authenticateToken, requ
       [groupId, userId]
     );
 
-    // Update email alias if group has one
-    const [group] = await db.execute('SELECT email_alias FROM \`groups\` WHERE id = ?', [groupId]);
-    if (group.length > 0 && group[0].email_alias) {
-      try {
-        // Get remaining members for the alias update
-        const [remainingMembers] = await db.execute(`
-          SELECT COALESCE(u.company_email, u.email) as email FROM group_members gm
-          JOIN users u ON gm.user_id = u.id
-          WHERE gm.group_id = ?
-        `, [groupId]);
-        
-        const memberEmails = remainingMembers.map(m => m.email).join(', ');
-        
-        // Update Postfix virtual alias on correct mail server
-        const aliasLine = `${group[0].email_alias}        ${memberEmails}`;
-        
-        // Remove existing alias and add updated one on mail server
-        await execAsync(`sudo bash -c 'grep -v \\"^${group[0].email_alias}\\" /etc/postfix/virtual > /tmp/virtual_clean && echo \\"${aliasLine}\\" >> /tmp/virtual_clean && sudo mv /tmp/virtual_clean /etc/postfix/virtual && sudo postmap /etc/postfix/virtual && sudo systemctl reload postfix'`);
-        
-        console.log(`Email alias ${group[0].email_alias} updated on mail server`);
-        
-      } catch (emailError) {
-        console.error('Email alias update failed:', emailError);
-      }
-    }
-
-    res.json({ message: 'Member removed successfully' });
+    const aliasSyncPending = await reconcileGroupAlias(db, groupId);
+    res.json({ message: 'Member removed successfully', alias_sync_pending: aliasSyncPending });
   } catch (error) {
     console.error('Remove group member error:', error);
     res.status(500).json({ error: 'Failed to remove member from group' });
   }
-});
+}));
 
 // Update group
 app.put('/api/admin/groups/:groupId', authenticateToken, requireAdmin, [
   body('display_name').optional().isLength({ min: 2, max: 100 }),
   body('description').optional().isLength({ max: 500 }),
   body('is_active').optional().isBoolean()
-], async (req, res) => {
+], serializeRouting(async (req, res, db) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
     return res.status(400).json({ errors: errors.array() });
@@ -3876,15 +3273,16 @@ app.put('/api/admin/groups/:groupId', authenticateToken, requireAdmin, [
       values
     );
 
-    res.json({ message: 'Group updated successfully' });
+    const aliasSyncPending = await reconcileGroupAlias(db, groupId);
+    res.json({ message: 'Group updated successfully', alias_sync_pending: aliasSyncPending });
   } catch (error) {
     console.error('Update group error:', error);
     res.status(500).json({ error: 'Failed to update group' });
   }
-});
+}));
 
 // Delete group
-app.delete('/api/admin/groups/:groupId', authenticateToken, requireAdmin, async (req, res) => {
+app.delete('/api/admin/groups/:groupId', authenticateToken, requireAdmin, serializeRouting(async (req, res, db) => {
   try {
     const { groupId } = req.params;
     
@@ -3895,26 +3293,22 @@ app.delete('/api/admin/groups/:groupId', authenticateToken, requireAdmin, async 
       return res.status(404).json({ error: 'Group not found' });
     }
 
-    // Remove email alias if it exists
     if (group[0].email_alias) {
-      try {
-        await execAsync(`sudo sed -i '/^${group[0].email_alias}/d' /etc/postfix/virtual`);
-        await execAsync('sudo postmap /etc/postfix/virtual');
-        await execAsync('sudo systemctl reload postfix');
-      } catch (emailError) {
-        console.error('Email alias removal failed:', emailError);
+      // The standalone reconciler sees the inactive group while the host and
+      // database deletion complete, so it cannot restore the removed alias.
+      await db.execute('UPDATE `groups` SET is_active=0 WHERE id=?', [groupId]);
+      if (await reconcileGroupAlias(db, groupId)) {
+        return res.status(503).json({ error: 'Group deactivated. Retry deletion to remove its alias.' });
       }
     }
-
-    // Delete the group (this will cascade delete members due to foreign key)
-    await db.execute('DELETE FROM \`groups\` WHERE id = ?', [groupId]);
+    await db.execute('DELETE FROM `groups` WHERE id=?', [groupId]);
 
     res.json({ message: `Group "${group[0].name}" deleted successfully` });
   } catch (error) {
     console.error('Delete group error:', error);
     res.status(500).json({ error: 'Failed to delete group' });
   }
-});
+}));
 
 // ===================== FORUM ENDPOINTS =====================
 
@@ -10683,153 +10077,24 @@ app.get('/api/v1/forum/posts/:postId/comments', authenticateApiToken, async (req
 
 // ===================== COMPANY EMAIL MANAGEMENT ENDPOINTS =====================
 
-// Create ${COMPANY_NAME} email for user (admin only)
+// The original admin shortcut chooses the address from the member's username.
 app.post('/api/admin/company-email/create', authenticateToken, requireAdmin, async (req, res) => {
+  const userId = Number(req.body.user_id);
+  if (!Number.isSafeInteger(userId) || userId < 1) return res.status(400).json({ error: 'Invalid member ID.' });
   try {
-    const { user_id } = req.body;
-    
-    // Get user details
-    const [users] = await db.execute(
-      'SELECT * FROM users WHERE id = ?',
-      [user_id]
-    );
-    
-    if (users.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    
-    const user = users[0];
-    
-    // Check if user already has company email
-    if (user.company_email) {
-      return res.status(400).json({ error: `User already has a ${COMPANY_EMAIL_DOMAIN} email` });
-    }
-    
-    // Generate email address
-    const emailUsername = user.github_username.toLowerCase();
-    const companyEmail = `${emailUsername}@${COMPANY_EMAIL_DOMAIN}`;
-    
-    // Update user with company email
-    await db.execute(
-      'UPDATE users SET company_email = ?, company_email_created_at = NOW() WHERE id = ?',
-      [companyEmail, user_id]
-    );
-    
-    // Send direct message with setup instructions
-    const setupInstructions = `# 📧 Your @${COMPANY_EMAIL_DOMAIN} Email is Ready!
-
-Hi ${user.name}! An admin has created a ${COMPANY_EMAIL_DOMAIN} email account for you.
-
-## 📍 Your New Email Address
-**${companyEmail}**
-
-## 🔧 Setup Instructions
-
-### Step 1: Choose Your Password
-Visit this link to set your email password: [Setup Link Coming Soon]
-
-### Step 2: Configure Your Mail Client
-
-#### 📱 iPhone Mail Setup:
-1. Settings → Mail → Accounts → Add Account → Other
-2. **IMAP Account Info:**
-   - Name: ${user.name}
-   - Email: ${companyEmail}
-   - Password: [Your chosen password]
-   - Description: ${COMPANY_NAME} Email
-
-3. **Incoming Mail Server:**
-   - Host: mail.${COMPANY_EMAIL_DOMAIN}
-   - Username: ${emailUsername}
-   - Password: [Your chosen password]
-   - Port: 993
-   - Use SSL: Yes
-
-4. **Outgoing Mail Server:**
-   - Host: mail.${COMPANY_EMAIL_DOMAIN}
-   - Username: ${emailUsername}
-   - Password: [Your chosen password]
-   - Port: 587
-   - Use STARTTLS: Yes
-
-#### 💻 Outlook Setup:
-1. File → Add Account → Manual setup
-2. **Account Type:** IMAP
-3. **Incoming Mail:**
-   - Server: mail.${COMPANY_EMAIL_DOMAIN}
-   - Port: 993
-   - Encryption: SSL/TLS
-4. **Outgoing Mail:**
-   - Server: mail.${COMPANY_EMAIL_DOMAIN}
-   - Port: 587
-   - Encryption: STARTTLS
-
-#### 🍎 Apple Mail Setup:
-1. Mail → Preferences → Accounts → Add
-2. Choose "Other Mail Account"
-3. Use the same settings as iPhone above
-
-## 🛡️ Security Notes
-- Your email password is separate from your intranet password
-- Use a strong, unique password for your email account
-- All emails are stored securely on our servers
-
-## 📞 Need Help?
-Reply to this message if you need assistance with setup!
-
----
-*${COMPANY_NAME} Email Management System*`;
-
-    // Create conversation and send message
-    const conversationResult = await db.execute(`
-      SELECT id FROM dm_conversations 
-      WHERE (user1_id = 1 AND user2_id = ?) OR (user1_id = ? AND user2_id = 1)
-    `, [user_id, user_id]);
-    
-    let conversationId;
-    if (conversationResult[0].length > 0) {
-      conversationId = conversationResult[0][0].id;
-    } else {
-      const [newConv] = await db.execute(
-        'INSERT INTO dm_conversations (user1_id, user2_id) VALUES (?, ?)',
-        [1, user_id] // System user (1) to target user
-      );
-      conversationId = newConv.insertId;
-    }
-    
-    // Send the setup instructions message
-    const messageHtml = DOMPurify.sanitize(marked.parse(setupInstructions));
-    
-    await db.execute(`
-      INSERT INTO direct_messages (conversation_id, sender_id, recipient_id, content, content_html)
-      VALUES (?, ?, ?, ?, ?)
-    `, [conversationId, 1, user_id, setupInstructions, messageHtml]);
-    
-    // Create notification
-    await db.execute(`
-      INSERT INTO notifications (user_id, type, title, message, data)
-      VALUES (?, 'company_email_setup', ?, ?, ?)
-    `, [
-      user_id,
-      `${COMPANY_NAME} Email Account Created`,
-      `Your @${COMPANY_EMAIL_DOMAIN} email account is ready! Check your messages for setup instructions.`,
-      JSON.stringify({
-        email: companyEmail,
-        created_by: req.user.userId,
-        setup_required: true
-      })
-    ]);
-    
-    console.log(`${COMPANY_NAME} email ${companyEmail} created for user ${user.name} by admin ${req.user.userId}`);
-    
-    res.json({
-      message: `${COMPANY_NAME} email created and setup instructions sent`,
-      email: companyEmail,
-      user_name: user.name
+    const [[user]] = await db.execute('SELECT name,github_username,intranet_username FROM users WHERE id=?', [userId]);
+    if (!user) return res.status(404).json({ error: 'User not found.' });
+    const username = user.github_username || user.intranet_username;
+    const address = username && mailboxSetup.mailboxAddress(`${username}@${COMPANY_EMAIL_DOMAIN}`, COMPANY_EMAIL_DOMAIN);
+    if (!address) return res.status(400).json({ error: 'Choose an explicit mailbox name for this member.' });
+    const { notify, ...result } = await mailboxSetup.decide(db, {
+      userId, requestedAddress: address, decision: 'approved', adminId: req.user.userId,
+      settings: mailboxRoutingSettings(), login: value => mailboxSetup.verifyLogin(emailManager, value),
     });
+    await notifyMailboxReady(notify);
+    res.json({ ...result, email: address, user_name: user.name });
   } catch (error) {
-    console.error('Create company email error:', error);
-    res.status(500).json({ error: `Failed to create ${COMPANY_EMAIL_DOMAIN} email` });
+    mailboxRoutingError(res, error, 'Could not create the mailbox. Retry the same request to resume setup.');
   }
 });
 
@@ -10940,171 +10205,22 @@ Reply to this message if you encounter any issues!
   }
 });
 
-// Delete ${COMPANY_NAME} email account (admin only)
+// Both admin entry points retire the route and preserve existing mail.
 app.delete('/api/admin/company-email/delete', authenticateToken, requireAdmin, async (req, res) => {
+  const userId = Number(req.body.user_id);
+  if (!Number.isSafeInteger(userId) || userId < 1) return res.status(400).json({ error: 'Invalid member ID.' });
   try {
-    const { user_id } = req.body;
-    
-    // Get user details
-    const [users] = await db.execute(
-      'SELECT * FROM users WHERE id = ?',
-      [user_id]
-    );
-    
-    if (users.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    
-    const user = users[0];
-    
-    if (!user.company_email) {
-      return res.status(400).json({ error: `User does not have a ${COMPANY_EMAIL_DOMAIN} email account` });
-    }
-    
-    const emailToDelete = user.company_email;
-    
-    // Remove company email from user record
-    await db.execute(
-      'UPDATE users SET company_email = NULL, company_email_created_at = NULL, company_email_last_reset = NULL WHERE id = ?',
-      [user_id]
-    );
-    
-    // Delete the system user account from mail server
-    const serverUsername = emailToDelete.split('@')[0] + `-${MAIL_USER_SUFFIX}`;
-    try {
-      await execAsync(`sudo userdel -r ${serverUsername}`);
-      console.log(`System user ${serverUsername} deleted from mail server`);
-      
-      // Remove from virtual mailbox maps
-      await execAsync(`sudo bash -c 'grep -v \"^${emailToDelete}\" /etc/postfix/virtual_mailbox_maps > /tmp/mailbox_clean && sudo mv /tmp/mailbox_clean /etc/postfix/virtual_mailbox_maps && sudo postmap /etc/postfix/virtual_mailbox_maps && sudo systemctl reload postfix'`);
-      console.log(`Removed ${emailToDelete} from virtual mailbox maps`);
-      
-    } catch (userDelError) {
-      console.warn(`Failed to delete system user ${serverUsername} from mail server:`, userDelError.message);
-    }
-    
-    // Remove server email account record
-    await db.execute(
-      'DELETE FROM server_email_accounts WHERE email_address = ?',
-      [emailToDelete]
-    );
-    
-    // Send notification via direct message
-    const deleteNotification = `# 🗑️ ${COMPANY_NAME} Email Account Removed
-
-Hi ${user.name}, 
-
-Your ${COMPANY_NAME} email account has been removed by an administrator.
-
-## 📧 Removed Account: ${emailToDelete}
-
-## 📱 Next Steps:
-1. **Remove from Mail Clients**: Delete the account from iPhone Mail, Outlook, Apple Mail, etc.
-2. **Update Contacts**: Inform contacts of your email address change
-3. **Data Preservation**: Your previous emails are preserved but the account is disabled
-
-## 🔄 Want a New Email?
-If you need a new @${COMPANY_EMAIL_DOMAIN} email with a different username, an admin can create one for you.
-
-## 📞 Questions?
-Reply to this message if you have any questions about this change.
-
----
-*${COMPANY_NAME} Email Management System*`;
-
-    // Send notification via DM
-    const conversationResult = await db.execute(`
-      SELECT id FROM dm_conversations 
-      WHERE (user1_id = 1 AND user2_id = ?) OR (user1_id = ? AND user2_id = 1)
-    `, [user_id, user_id]);
-    
-    let conversationId;
-    if (conversationResult[0].length > 0) {
-      conversationId = conversationResult[0][0].id;
-    } else {
-      const [newConv] = await db.execute(
-        'INSERT INTO dm_conversations (user1_id, user2_id) VALUES (?, ?)',
-        [1, user_id]
-      );
-      conversationId = newConv.insertId;
-    }
-    
-    const messageHtml = DOMPurify.sanitize(marked.parse(deleteNotification));
-    
-    await db.execute(`
-      INSERT INTO direct_messages (conversation_id, sender_id, recipient_id, content, content_html)
-      VALUES (?, ?, ?, ?, ?)
-    `, [conversationId, 1, user_id, deleteNotification, messageHtml]);
-    
-    console.log(`${COMPANY_NAME} email ${emailToDelete} deleted for user ${user.name} by admin ${req.user.userId}`);
-    
-    res.json({
-      message: `${COMPANY_NAME} email account deleted and user notified`,
-      deleted_email: emailToDelete,
-      user_name: user.name
-    });
+    res.json(await mailboxSetup.retire(db, { userId, settings: mailboxRoutingSettings() }));
   } catch (error) {
-    console.error('Delete company email error:', error);
-    res.status(500).json({ error: `Failed to delete ${COMPANY_EMAIL_DOMAIN} email account` });
+    mailboxRoutingError(res, error, 'Could not retire the mailbox. Retry to complete removal.');
   }
 });
 
-// Delete orphaned email account (admin only)
 app.delete('/api/admin/company-email/delete-orphaned', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    const { email_address } = req.body;
-    
-    if (!email_address) {
-      return res.status(400).json({ error: 'Email address is required' });
-    }
-    
-    // Verify it's actually orphaned (or get the linked user info)
-    const [accounts] = await db.execute(
-      'SELECT * FROM server_email_accounts WHERE email_address = ?',
-      [email_address]
-    );
-    
-    if (accounts.length === 0) {
-      return res.status(404).json({ error: 'Email account not found' });
-    }
-    
-    const account = accounts[0];
-    
-    // If linked to a user, clear their company_email field
-    if (account.linked_user_id) {
-      await db.execute(
-        'UPDATE users SET company_email = NULL, company_email_created_at = NULL, company_email_last_reset = NULL WHERE id = ?',
-        [account.linked_user_id]
-      );
-    }
-    
-    // Delete the system user account from mail server
-    const serverUsername = email_address.split('@')[0] + `-${MAIL_USER_SUFFIX}`;
-    try {
-      await execAsync(`sudo userdel -r ${serverUsername}`);
-      console.log(`System user ${serverUsername} deleted from mail server`);
-      
-      // Remove from virtual mailbox maps
-      await execAsync(`sudo bash -c 'grep -v \"^${email_address}\" /etc/postfix/virtual_mailbox_maps > /tmp/mailbox_clean && sudo mv /tmp/mailbox_clean /etc/postfix/virtual_mailbox_maps && sudo postmap /etc/postfix/virtual_mailbox_maps && sudo systemctl reload postfix'`);
-      console.log(`Removed ${email_address} from virtual mailbox maps`);
-      
-    } catch (userDelError) {
-      console.warn(`Failed to delete system user ${serverUsername} from mail server:`, userDelError.message);
-    }
-    
-    // Delete the email account record
-    await db.execute(
-      'DELETE FROM server_email_accounts WHERE email_address = ?',
-      [email_address]
-    );
-    
-    res.json({ 
-      message: 'Email account deleted successfully',
-      deleted_email: email_address 
-    });
+    res.json(await mailboxSetup.retire(db, { address: req.body.email_address, settings: mailboxRoutingSettings() }));
   } catch (error) {
-    console.error('Delete email account error:', error);
-    res.status(500).json({ error: 'Failed to delete email account' });
+    mailboxRoutingError(res, error, 'Could not retire the mailbox. Retry to complete removal.');
   }
 });
 
@@ -11176,23 +10292,45 @@ const scheduledEmails = require('./server/lib/scheduledEmails');
 const emailCrypto = new EmailCrypto();
 
 // Get user's email account configuration
-async function getUserEmailConfig(userId) {
+async function getUserEmailConfig(userId, connection = db, lockedAccountId = null) {
   // Webmail only exists for the self-hosted provider. A member who switched to
   // Microsoft 365 / Google Workspace keeps any legacy mailbox row but cannot
   // reach it from here until they switch back.
-  const [accounts] = await db.execute(
-    `SELECT a.* FROM users u JOIN server_email_accounts a ON a.linked_user_id = u.id
-      WHERE u.id = ? AND a.server_status = 'active' AND COALESCE(u.email_provider, ?) = 'self_hosted'`,
-    [userId, DEFAULT_EMAIL_PROVIDER]
+  const [accounts] = await connection.execute(
+    `SELECT a.*, (a.connection_readiness=2) AS service_authenticated
+       FROM users u JOIN server_email_accounts a ON a.linked_user_id = u.id
+      WHERE u.id = ? AND (a.connection_readiness=1 OR (a.connection_readiness=2 AND a.service_auth_owner_id=u.id))
+        AND COALESCE(NULLIF(u.active_mail_provider,'instance_default'), ?) = 'self_hosted'
+        AND u.active_mail_provider IS NOT NULL
+        ${lockedAccountId === null ? '' : 'AND a.id = ? FOR SHARE'}`,
+    lockedAccountId === null ? [userId, DEFAULT_EMAIL_PROVIDER] : [userId, DEFAULT_EMAIL_PROVIDER, lockedAccountId]
   );
   return accounts.length > 0 ? accounts[0] : null;
+}
+
+// A manual submission and a revocation serialize at the last authorization
+// check. The SQL transaction holds only read locks; finalizing those locks
+// cannot change an SMTP acceptance into an apparent submission failure.
+async function sendFromCurrentMailbox(userId, accountId, emailData) {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const account = await getUserEmailConfig(userId, connection, accountId);
+    if (!account) return null;
+    return await emailManager.sendEmail(account, emailData);
+  } finally {
+    try {
+      await connection.rollback();
+      connection.release();
+    } catch { connection.destroy(); }
+  }
 }
 
 // Get webmail inbox
 app.get('/api/webmail/inbox', authenticateToken, async (req, res) => {
   try {
     const emailConfig = await getUserEmailConfig(req.user.userId);
-    if (!emailConfig || !emailConfig.email_password_encrypted) {
+    if (!emailConfig || !(emailConfig.email_password_encrypted || emailConfig.service_authenticated)) {
       return res.status(404).json({ error: 'Email account not found or not configured' });
     }
 
@@ -11213,7 +10351,7 @@ app.get('/api/webmail/inbox', authenticateToken, async (req, res) => {
 app.get('/api/webmail/emails/:uid', authenticateToken, async (req, res) => {
   try {
     const emailConfig = await getUserEmailConfig(req.user.userId);
-    if (!emailConfig || !emailConfig.email_password_encrypted) {
+    if (!emailConfig || !(emailConfig.email_password_encrypted || emailConfig.service_authenticated)) {
       return res.status(404).json({ error: 'Email account not found or not configured' });
     }
 
@@ -11237,7 +10375,7 @@ app.get('/api/webmail/emails/:uid', authenticateToken, async (req, res) => {
 app.get('/api/webmail/mailboxes', authenticateToken, async (req, res) => {
   try {
     const emailConfig = await getUserEmailConfig(req.user.userId);
-    if (!emailConfig || !emailConfig.email_password_encrypted) {
+    if (!emailConfig || !(emailConfig.email_password_encrypted || emailConfig.service_authenticated)) {
       return res.status(404).json({ error: 'Email account not found or not configured' });
     }
 
@@ -11335,7 +10473,7 @@ app.post('/api/webmail/compose', authenticateToken, (req, res, next) => {
 
   try {
     const emailConfig = await getUserEmailConfig(req.user.userId);
-    if (!emailConfig || !emailConfig.email_password_encrypted) {
+    if (!emailConfig || !(emailConfig.email_password_encrypted || emailConfig.service_authenticated)) {
       return res.status(404).json({ error: 'Email account not found or not configured' });
     }
 
@@ -11408,7 +10546,8 @@ app.post('/api/webmail/compose', authenticateToken, (req, res, next) => {
       });
     }
 
-    const result = await emailManager.sendEmail(emailConfig, emailData);
+    const result = await sendFromCurrentMailbox(req.user.userId, emailConfig.id, emailData);
+    if (!result) return res.status(409).json({ error: 'Mailbox connection changed. Refresh before sending.' });
     
     res.json({
       message: 'Email sent successfully',
@@ -11451,7 +10590,7 @@ app.post('/api/webmail/draft', authenticateToken, [
 ], async (req, res) => {
   try {
     const emailConfig = await getUserEmailConfig(req.user.userId);
-    if (!emailConfig || !emailConfig.email_password_encrypted) {
+    if (!emailConfig || !(emailConfig.email_password_encrypted || emailConfig.service_authenticated)) {
       return res.status(404).json({ error: 'Email account not found or not configured' });
     }
 
@@ -11893,7 +11032,7 @@ app.get('/api/admin/access-log', authenticateToken, requireAdmin, async (req, re
 });
 
 // Delete user account (admin only)
-app.delete('/api/admin/users/:userId', authenticateToken, requireAdmin, async (req, res) => {
+app.delete('/api/admin/users/:userId', authenticateToken, requireAdmin, serializeRouting(async (req, res, db) => {
   try {
     const { userId } = req.params;
     
@@ -11919,9 +11058,18 @@ app.delete('/api/admin/users/:userId', authenticateToken, requireAdmin, async (r
       return res.status(403).json({ error: 'Cannot delete admin users' });
     }
     
-    // Delete user and all related data (cascade will handle most)
-    await db.execute('DELETE FROM users WHERE id = ?', [userId]);
-    
+    const [[mailbox]] = await db.execute(`SELECT id FROM server_email_accounts WHERE linked_user_id=?
+      UNION ALL SELECT request_id FROM mailbox_provisioning WHERE user_id=? LIMIT 1`, [userId,userId]);
+    if (mailbox) {
+      return res.status(409).json({ error: 'Retire the member’s company mailbox before deleting the member.' });
+    }
+    const [affectedGroups] = await db.execute(`SELECT gm.group_id FROM group_members gm
+      JOIN \`groups\` g ON g.id=gm.group_id WHERE gm.user_id=? AND g.email_alias IS NOT NULL`, [userId]);
+    await db.execute('DELETE FROM users WHERE id=?', [userId]);
+    let aliasSyncPending = false;
+    for (const group of affectedGroups) {
+      if (await reconcileGroupAlias(db, group.group_id)) aliasSyncPending = true;
+    }
     console.log(`User account deleted: ${userToDelete.name} (${userToDelete.email}) by admin ${req.user.userId}`);
     await audit.change(req, {
       action: 'user.delete', entityType: 'user', entityId: userId,
@@ -11931,6 +11079,7 @@ app.delete('/api/admin/users/:userId', authenticateToken, requireAdmin, async (r
     
     res.json({
       message: 'User account deleted successfully',
+      alias_sync_pending: aliasSyncPending,
       deleted_user: {
         id: parseInt(userId),
         name: userToDelete.name,
@@ -11941,7 +11090,7 @@ app.delete('/api/admin/users/:userId', authenticateToken, requireAdmin, async (r
     console.error('Delete user error:', error);
     res.status(500).json({ error: 'Failed to delete user account' });
   }
-});
+}));
 
 // ===================== QUICKLINKS ENDPOINTS =====================
 

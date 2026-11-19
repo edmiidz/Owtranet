@@ -220,6 +220,9 @@ export interface EmailRequest {
   /** Requester's effective mail provider (their choice or the instance default). */
   provider?: EmailProvider;
   approver_name?: string;
+  provisioning_state?: 'working' | 'needs_attention' | 'ready' | null;
+  provisioning_step?: string | null;
+  provisioning_error?: string | null;
 }
 
 /** PUT /api/email-requests/:id response. External providers return the console to create the mailbox in. */

@@ -18,13 +18,13 @@ const { DEFAULT_EMAIL_PROVIDER } = require('./emailProvider');
 const CONNECTION_CHANGED = 'Mailbox access changed. Compose a new message from your current mailbox.';
 // Each composite foreign key clears permanently on loss of its original
 // authorization. The row keeps its author and source mailbox for history.
-const MAILBOX_AVAILABLE = `a.linked_user_id = u.id AND a.mailbox_ready = 1
+const MAILBOX_AVAILABLE = `a.linked_user_id = u.id AND (a.connection_readiness=1 OR (a.connection_readiness=2 AND a.service_auth_owner_id=u.id))
   AND COALESCE(NULLIF(u.active_mail_provider, 'instance_default'), ?) = 'self_hosted'
   AND u.active_mail_provider IS NOT NULL`;
 const QUEUE_CONNECTION = `LEFT JOIN users u ON u.id = s.user_id AND u.id = s.bound_member_id
    AND u.active_mail_provider = s.bound_provider
   LEFT JOIN server_email_accounts a ON a.id = s.email_account_id AND a.id = s.bound_mailbox_id
-   AND a.linked_user_id = s.bound_mailbox_owner_id AND a.mailbox_ready = s.bound_mailbox_ready AND ${MAILBOX_AVAILABLE}`;
+   AND a.linked_user_id = s.bound_mailbox_owner_id AND a.connection_readiness = s.bound_mailbox_ready AND ${MAILBOX_AVAILABLE}`;
 const LOST_CONNECTION = "s.status IN ('scheduled','failed') AND a.id IS NULL";
 
 const MAX_ATTEMPTS = 3;
@@ -82,7 +82,7 @@ async function insertScheduledEmail(db, { userId, emailAccountId, to, cc, bcc, s
     `INSERT INTO scheduled_emails
        (user_id, email_account_id, bound_mailbox_id, bound_mailbox_owner_id, bound_mailbox_ready, bound_member_id, bound_provider,
         to_addr, cc, bcc, subject, text_body, html_body, attachments, scheduled_at, status)
-     SELECT u.id, a.id, a.id, a.linked_user_id, a.mailbox_ready, u.id, u.active_mail_provider, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled'
+     SELECT u.id, a.id, a.id, a.linked_user_id, a.connection_readiness, u.id, u.active_mail_provider, ?, ?, ?, ?, ?, ?, ?, ?, 'scheduled'
        FROM users u JOIN server_email_accounts a ON a.id = ?
       WHERE u.id = ? AND ${MAILBOX_AVAILABLE}`,
     [to, cc || null, bcc || null, subject, text || '', html || '',

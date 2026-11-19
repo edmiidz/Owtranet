@@ -1,3 +1,4 @@
+import MailboxSetupStatus from '../components/MailboxSetupStatus';
 import React, { useState, useEffect } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
@@ -293,11 +294,12 @@ const AdminPage: React.FC = () => {
   };
 
   const approveEmailRequest = async (requestId: number, status: 'approved' | 'rejected', reason?: string) => {
+    setError('');
+    setSuccess('');
     try {
-      setError('');
       setExternalMailboxTodo(null);
       const result = await emailRequestsApi.updateEmailRequest(requestId, { status, rejection_reason: reason });
-      setSuccess(`Email request ${status} successfully`);
+      setSuccess(result.message);
       if (result?.external_provider_name && result.admin_console_url && result.requested_email) {
         setExternalMailboxTodo({
           email: result.requested_email,
@@ -305,9 +307,10 @@ const AdminPage: React.FC = () => {
           consoleUrl: result.admin_console_url
         });
       }
-      loadData();
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to update email request');
+    } finally {
+      loadData();
     }
   };
 
@@ -369,7 +372,7 @@ const AdminPage: React.FC = () => {
     return date.toLocaleDateString();
   };
 
-  const handleCreateEmailAccount = async (userId: number, username: string, password: string) => {
+  const handleCreateEmailAccount = async (userId: number, username: string) => {
     try {
       setError('');
       setSuccess('');
@@ -380,12 +383,16 @@ const AdminPage: React.FC = () => {
           'Authorization': `Bearer ${localStorage.getItem('owtranet-token')}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify({ user_id: userId, username, password })
+        body: JSON.stringify({ user_id: userId, username })
       });
 
       if (response.ok) {
         const result = await response.json();
-        setSuccess(`Email account ${result.email_address} created successfully!`);
+        if (result.alias_sync_pending) {
+          setError('Mailbox is ready. A mail administrator needs to synchronize group aliases.');
+        } else {
+          setSuccess(`Email account ${result.email_address} is ready in Webmail.`);
+        }
         loadData(); // Reload server accounts
       } else {
         const errorData = await response.json();
@@ -489,8 +496,12 @@ const AdminPage: React.FC = () => {
       });
 
       if (response.ok) {
-        await response.json();
-        setSuccess(`Group "${groupData.display_name}" created successfully!`);
+        const result = await response.json();
+        if (result.alias_sync_pending) {
+          setError('Group changes were saved. A mail administrator needs to synchronize the group alias.');
+        } else {
+          setSuccess(`Group "${groupData.display_name}" created successfully!`);
+        }
         setShowCreateGroup(false);
         loadData(); // Reload groups
       } else {
@@ -518,7 +529,12 @@ const AdminPage: React.FC = () => {
       });
 
       if (response.ok) {
-        setSuccess(`Group "${group.display_name}" ${archiving ? 'archived' : 'restored'}`);
+        const result = await response.json();
+        if (result.alias_sync_pending) {
+          setError('Group changes were saved. A mail administrator needs to synchronize the group alias.');
+        } else {
+          setSuccess(`Group "${group.display_name}" ${archiving ? 'archived' : 'restored'}`);
+        }
         setGroups(prev => prev.map(g => g.id === group.id ? { ...g, is_active: archiving ? 0 : 1 } : g));
       } else {
         const errorData = await response.json();
@@ -544,7 +560,12 @@ const AdminPage: React.FC = () => {
       });
 
       if (response.ok) {
-        setSuccess('Member added successfully!');
+        const result = await response.json();
+        if (result.alias_sync_pending) {
+          setError('Group changes were saved. A mail administrator needs to synchronize the group alias.');
+        } else {
+          setSuccess('Member added successfully!');
+        }
         loadGroupMembers(groupId); // Reload group members
       } else {
         const errorData = await response.json();
@@ -569,7 +590,12 @@ const AdminPage: React.FC = () => {
       });
 
       if (response.ok) {
-        setSuccess('Member removed successfully!');
+        const result = await response.json();
+        if (result.alias_sync_pending) {
+          setError('Group changes were saved. A mail administrator needs to synchronize the group alias.');
+        } else {
+          setSuccess('Member removed successfully!');
+        }
         loadGroupMembers(groupId); // Reload group members
       } else {
         const errorData = await response.json();
@@ -1552,6 +1578,12 @@ const AdminPage: React.FC = () => {
                           Submitted {formatTimeAgo(request.created_at)}
                         </p>
                         
+                        <MailboxSetupStatus request={request} />
+                        {request.status === 'approved' && (!request.provider || request.provider === 'self_hosted') && request.provisioning_state !== 'ready' && (
+                          <button type="button" className="btn btn-secondary mt-2" onClick={() => approveEmailRequest(request.id, 'approved')}>
+                            Verify and retry setup
+                          </button>
+                        )}
                         {request.rejection_reason && (
                           <div className="mt-2 p-2 bg-red-50 border border-red-200 rounded">
                             <p className="text-sm text-red-700">
@@ -1640,7 +1672,7 @@ const AdminPage: React.FC = () => {
                   User-Chosen Email Creation
                 </h3>
                 <p className="text-sm text-blue-800 mb-4">
-                  {`Create a custom @${companyEmailDomain} email address. User chooses their own username.`}
+                  {`Create a custom @${companyEmailDomain} email address. Members open the mailbox through Owtranet Webmail.`}
                 </p>
                 
                 <form onSubmit={(e) => {
@@ -1648,14 +1680,13 @@ const AdminPage: React.FC = () => {
                   const formData = new FormData(e.target as HTMLFormElement);
                   const userId = parseInt(formData.get('user_id') as string);
                   const username = formData.get('username') as string;
-                  const password = formData.get('password') as string;
                   
-                  if (userId && username && password) {
-                    handleCreateEmailAccount(userId, username, password);
+                  if (userId && username) {
+                    handleCreateEmailAccount(userId, username);
                     (e.target as HTMLFormElement).reset();
                   }
                 }} className="space-y-4">
-                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div>
                       <label className="block text-sm font-medium text-gray-700 mb-2">Select User</label>
                       <select name="user_id" className="form-select w-full" required>
@@ -1682,17 +1713,6 @@ const AdminPage: React.FC = () => {
                           @{companyEmailDomain}
                         </span>
                       </div>
-                    </div>
-                    <div>
-                      <label className="block text-sm font-medium text-gray-700 mb-2">Password</label>
-                      <input
-                        name="password"
-                        type="password"
-                        className="form-input w-full"
-                        placeholder="Strong password"
-                        minLength={8}
-                        required
-                      />
                     </div>
                   </div>
                   <button type="submit" className="btn btn-primary">

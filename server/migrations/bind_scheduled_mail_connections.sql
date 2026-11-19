@@ -28,17 +28,22 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+SET @readiness_column = IF(EXISTS (
+  SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
+    AND TABLE_NAME = 'server_email_accounts' AND COLUMN_NAME = 'connection_readiness'
+), 'connection_readiness', 'mailbox_ready');
+
 SET @ddl = IF(EXISTS (
   SELECT 1 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE()
     AND TABLE_NAME = 'scheduled_emails' AND COLUMN_NAME = 'bound_mailbox_id'
-), 'DO 0', 'ALTER TABLE scheduled_emails
+), 'DO 0', CONCAT('ALTER TABLE scheduled_emails
    ADD COLUMN bound_mailbox_id INT DEFAULT NULL,
    ADD COLUMN bound_mailbox_owner_id INT DEFAULT NULL,
    ADD COLUMN bound_mailbox_ready TINYINT DEFAULT NULL,
    ADD COLUMN bound_member_id INT DEFAULT NULL,
    ADD COLUMN bound_provider VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
-   ADD CONSTRAINT fk_scheduled_mailbox_binding FOREIGN KEY (bound_mailbox_id, bound_mailbox_owner_id, bound_mailbox_ready) REFERENCES server_email_accounts (id, linked_user_id, mailbox_ready) ON UPDATE SET NULL ON DELETE SET NULL,
-   ADD CONSTRAINT fk_scheduled_member_binding FOREIGN KEY (bound_member_id, bound_provider) REFERENCES users (id, active_mail_provider) ON UPDATE SET NULL ON DELETE SET NULL');
+   ADD CONSTRAINT fk_scheduled_mailbox_binding FOREIGN KEY (bound_mailbox_id, bound_mailbox_owner_id, bound_mailbox_ready) REFERENCES server_email_accounts (id, linked_user_id, ', @readiness_column, ') ON UPDATE SET NULL ON DELETE SET NULL,
+   ADD CONSTRAINT fk_scheduled_member_binding FOREIGN KEY (bound_member_id, bound_provider) REFERENCES users (id, active_mail_provider) ON UPDATE SET NULL ON DELETE SET NULL'));
 PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;

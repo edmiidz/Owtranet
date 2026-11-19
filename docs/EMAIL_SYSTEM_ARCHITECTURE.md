@@ -71,62 +71,127 @@ sudo postmap /etc/postfix/virtual_mailbox_maps
 sudo systemctl reload postfix
 ```
 
-## Where the code does this
+## Mailbox request approval and recovery
 
-- **Email requests** (`POST /api/email-requests` → admin approval in `server.js`)
-  is the canonical path: on approval it creates `/var/mail/<email>/{cur,new,tmp}`
-  owned by `vmail`, appends `<email>    <email>/` to `virtual_mailbox_maps`,
-  runs `postmap`, inserts `server_email_accounts` with `server_username = email`,
-  and sets `users.company_email`. For a member on an external provider
-  (`google_workspace` / `microsoft_365`) none of that runs: approval only sets
-  `users.company_email`, DMs the member, and returns the provider's admin-console
-  link so the admin creates the mailbox there.
-- **Admin → Company Emails** (`/api/admin/company-email/*`) links, resets and
-  deletes those accounts.
-- **Legacy server-account endpoints** (`/api/email/check-availability`,
-  `/api/admin/email/server-accounts`, the account-creation endpoint next to
-  them, and the `userdel` step of the delete endpoints) still use the older
-  `<name>-${MAIL_USER_SUFFIX}` Linux-user model. They are kept for instances
-  that already have such users; **new code should not extend them**, and new
-  mailboxes should be created through the email-request flow.
+Approving `PUT /api/email-requests/:id` records the administrator's decision and
+reserves one address for one active, self-hosted member in
+`mailbox_provisioning`. The request remains approved if setup needs attention.
+The admin request list and the member's request page display the last setup step.
+**Verify and retry setup** repeats the host checks using the same ownership key.
+The app checks the current owner, provider, company address, group aliases and
+existing account links again before activating the database account.
 
-## Email Account Creation Checklist
+For Google Workspace and Microsoft 365, approval records the work address
+and returns the provider's admin-console link for separate provisioning.
 
-### Step 1: Generate Password
-```javascript
-const tempPassword = crypto.randomBytes(8).toString('hex');
-const encryptedPassword = emailCrypto.encryptPassword(tempPassword);
-```
+The root-owned Linux helper creates the canonical Maildir and exact Postfix
+mapping, verifies the compiled mapping, reloads Postfix and checks the Dovecot
+home. The app opens the owner's INBOX and verifies SMTP authentication. These
+probes send no test message. Successful activation links the account, creates
+one in-app notification and makes a best-effort submission of a plain-text
+ready notice to the member. The app makes no claim about receiving a test
+message or delivery of the notice. A repeated successful approval returns the
+existing activation.
 
-### Step 2: Create Mailbox Directory
-```bash
-sudo mkdir -p "/var/mail/${email}/"{cur,new,tmp}
-sudo chown -R vmail:vmail "/var/mail/${email}"
-sudo chmod -R 700 "/var/mail/${email}"
-```
+### Repair, retirement and concurrent changes
 
-### Step 3: Update Postfix Virtual Mailbox Maps
-```bash
-echo "${email}    ${email}/" | sudo tee -a /etc/postfix/virtual_mailbox_maps
-sudo postmap /etc/postfix/virtual_mailbox_maps
-sudo systemctl reload postfix
-```
+Both admin creation endpoints use the same workflow as request approval.
+For a newly created virtual account, members sign in through Owtranet Webmail.
+Owtranet verifies the existing route and sign-in when an administrator repairs
+an account. An older Maildir with unknown ownership requires operator review.
 
-### Step 4: Database Insert
-```sql
-INSERT INTO server_email_accounts
-  (email_address, server_username, linked_user_id, server_status, email_password_encrypted)
-VALUES
-  (email, email, user_id, 'active', encrypted_password);
-  -- both columns hold the email address
-```
+Mailbox creation, repair, retirement and the app's group alias changes share
+a database lock. The host helper serializes direct map changes, including the
+standalone `scripts/sync-email-aliases.sh` reconciliation. A competing app
+request returns HTTP 409 and can be retried. The helper compiles a shadow copy
+with `postmap`, publishes the completed lookup database by rename, and edits
+only exact address keys. Run manual changes to these files in a maintenance
+window with application and standalone map writers stopped. An interrupted
+publish can be retried from the same operation.
 
-### Step 5: Update User Record
-```sql
-UPDATE users
-SET company_email = email, company_email_created_at = NOW()
-WHERE id = user_id;
-```
+Retirement first disables Owtranet mailbox access, clears scheduled send
+bindings and updates group aliases to use the member's fallback address.
+It removes the exact mailbox route and records a host retirement marker so
+a delayed setup or repair cannot restore it. Verified virtual Maildirs move
+to root-owned `/var/mail/.owtranet-retired`. Legacy Linux accounts and their
+files remain in place. Disabling their direct IMAP/SMTP sign-in requires
+separate host administration. A retained database row keeps old Linux mailbox
+records from being rediscovered. If removal reports an error, retry it before
+deleting the member. An incomplete setup can be retired by its requested
+address through the same address-based admin endpoint.
+
+The app flags group alias updates that need synchronization. The standalone
+reconciler reads current group members under the host lock, uses a member's
+personal address during retirement, and preserves aliases outside the configured
+groups. Run it as a mail administrator using the local MySQL administrator's
+normal configuration. The app service account does not need its root-only
+`--sync` or `--adopt-verified` modes.
+
+### Installing on a self-hosted Linux mail server
+
+1. Back up the database, Maildir volume, Postfix configuration and any existing
+   ownership markers. Deploy `server/migrations/add_mailbox_provisioning.sql`
+   after `bind_scheduled_mail_connections.sql` and before starting the updated app
+   and scheduled sender. The new migration preserves live legacy queue bindings.
+2. Confirm the mail host uses the documented `/var/mail/<address>` Maildir,
+   the `vmail` service identity, and Postfix hash maps at
+   `/etc/postfix/virtual_mailbox_maps` and `/etc/postfix/virtual`. Both maps
+   must already be initialized. Confirm the Dovecot userdb reports the
+   mailbox directory as the address's home. The runtime uses a working
+   `MAIL_SMTP_PASSWORD` for its local IMAP and SMTP connection.
+3. As a Linux administrator, install `scripts/provision-mailbox.py` as
+   `/usr/local/sbin/owtranet-provision-mailbox` with root ownership and mode
+   0755. Install `/etc/owtranet-mail-domain` as a root-owned file containing
+   the lowercase company mail domain. Keep the helper and its parent directory
+   writable only by root. The helper uses Python 3, Postfix `postmap`,
+   `systemctl`, MySQL and Dovecot `doveadm` at the absolute paths in its source.
+4. Authorize the app service account to invoke **only the installed helper
+   without arguments**. For an app service user named `owtranet`, the
+   sudoers entry is `owtranet ALL=(root) NOPASSWD: /usr/local/sbin/owtranet-provision-mailbox ""`.
+   Verify the local sudoers file with `visudo`. Keep the operator-only
+   `--adopt-verified` mode outside this grant. The ordinary Docker quickstart
+   has no local mail services or privileged helper.
+5. On a disposable Linux mail instance, approve a test member, retry the
+   approval, check that the map and ready notification each have one entry,
+   and open the member's Webmail. Confirm actual external delivery separately
+   if the deployment requires it. Use a dedicated test recipient.
+
+### Existing or interrupted setups
+
+Older approved requests show **Mailbox setup has not been verified**. An old
+request or a matching folder name alone does not prove ownership. A retry
+records a reservation and refuses to adopt an unmarked existing Maildir or map
+entry. The app does not delete existing mail, override aliases or silently
+reassign an inactive or foreign account.
+
+For a legacy partial setup, inspect the specific request, owning member,
+current provider, company address, `server_email_accounts` link, compiled
+and source maps, aliases, Maildir owner and Dovecot home. Resolve conflicting
+routes or owners first. Once the Linux administrator has independently
+confirmed the existing mailbox belongs to the requester, read its exact
+`address` and `owner_key` from the matching `mailbox_provisioning` row.
+Run the installed helper as root with `--adopt-verified`, supplying those two
+fields as a JSON object on stdin. Adoption records only the ownership marker.
+Then retry from the admin page to verify services and activate the account.
+Preserve `/var/lib/owtranet-mail-owners` with the database when moving hosts.
+Retire a member's linked mailbox or incomplete reservation before deleting
+their Owtranet user. Deliberate address reuse requires administrator review
+of the archived mail, ownership and retirement markers, the retired database
+row and both Postfix maps. Preserve the archive and the ownership state when
+moving between hosts.
+
+To revoke verified service authentication, disable `service_auth_enabled` on
+the verified `server_email_accounts` row. The app and scheduled sender require
+the original address and owner to still match the service authorization.
+Revocation clears existing queue bindings permanently, including if an operator
+later restores service access. A legacy encrypted credential cannot override
+the disabled service grant. A sender already completing an authorized SMTP
+submission holds the database mailbox lock until its outcome is recorded.
+
+Calendar accounts and individual external-client credentials require their
+own setup. Webmail access uses the member's intranet sign-in. The approval
+path never hands out the shared service password or resets an existing
+Nextcloud identity.
 
 ## Do Not Do These Things
 
@@ -163,8 +228,9 @@ Suggested location: `/etc/dovecot/dovecot-sql-intranet.conf.ext`
 
 ### Webmail
 `emailUtils.js` opens IMAP to `localhost:993` as `server_username` using
-`MAIL_SMTP_PASSWORD`. The per-user encrypted password stored in
-`server_email_accounts` is not yet used for IMAP.
+`MAIL_SMTP_PASSWORD`. Legacy rows can carry an encrypted per-user password. New virtual
+mailboxes record their verified service-authenticated setup in
+`mailbox_provisioning`, without storing a per-member copy of the service password.
 
 ## Scheduled mail with unconfirmed delivery
 
@@ -217,7 +283,7 @@ grep "@example.com" /etc/postfix/virtual_mailbox_maps
 
 # Dovecot sees the user
 sudo doveadm user jane@example.com
-sudo doveadm auth test jane@example.com '<your-dovecot-password>'
+sudo doveadm auth test jane@example.com   # enter the credential at the prompt
 # expect uid 5000, gid 5000, home /var/mail/jane@example.com
 ```
 
