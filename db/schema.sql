@@ -408,6 +408,7 @@ CREATE TABLE `email_account_logs` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `email_auth_tokens` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `session_version` int unsigned NOT NULL DEFAULT 0,
   `user_id` int NOT NULL,
   `token_hash` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
   `otp_code` varchar(6) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
@@ -870,6 +871,7 @@ CREATE TABLE `notifications` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `password_reset_tokens` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `session_version` int unsigned NOT NULL DEFAULT 0,
   `user_id` int NOT NULL,
   `token_hash` varchar(255) NOT NULL,
   `expires_at` datetime NOT NULL,
@@ -1356,6 +1358,7 @@ CREATE TABLE `user_payroll_details` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `users` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `session_version` int unsigned NOT NULL DEFAULT 1,
   `email` varchar(255) NOT NULL,
   `other_emails` text COMMENT 'Comma-separated list of additional email addresses for receipt matching',
   `email_verified` tinyint(1) DEFAULT '0',

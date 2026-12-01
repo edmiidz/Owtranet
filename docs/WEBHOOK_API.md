@@ -43,7 +43,9 @@ token is unknown, deactivated, or past `expires_at` — see "Integration tokens"
 An automated caller (the voice agent, a cron, a bot) must use an **integration
 token**, never a personal token copied from someone's profile — if its owner
 regenerates their personal token, every tool call starts failing with 403.
-Provision one with:
+Member-owned tokens require a current active member on every request. An
+admin permission applies while the owner is an admin or the reserved System
+service identity. Provision an integration token with:
 
 ```sql
 INSERT INTO api_tokens (token, name, description, permissions, created_by, expires_at)

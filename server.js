@@ -2,7 +2,10 @@ const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
 const bcrypt = require('bcryptjs');
-const jwt = require('jsonwebtoken');
+const {
+  canSignIn, isActiveMember, signSession, verifySession, resolveSessionAccount,
+  crmConfig, signCrmIdentity, verifyCrmIdentity, loadAccount,
+} = require('./server/lib/sessionAuth');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs').promises;
@@ -409,49 +412,36 @@ async function sendEmail(to, subject, text, html) {
   throw new Error('Email sending failed - no working email service available');
 }
 
-// JWT middleware
-function authenticateToken(req, res, next) {
-  const authHeader = req.headers['authorization'];
-  const token = authHeader && authHeader.split(' ')[1];
+const agreementPaths = new Set([
+  '/api/agreements/status', '/api/agreements/sign', '/api/agreements/current',
+  '/api/auth/logout', '/api/auth/me', '/api/presence',
+]);
 
-  if (!token) {
-    return res.status(401).json({ error: 'Access token required' });
-  }
+function bearerToken(req) {
+  return /^Bearer ([^\s]+)$/i.exec(req.get('Authorization') || '')?.[1];
+}
 
-  jwt.verify(token, process.env.JWT_SECRET, (err, user) => {
-    if (err) {
-      console.error('JWT Verification Error:', err);
-      return res.status(403).json({ error: 'Invalid or expired token' });
+async function authenticateToken(req, res, next) {
+  const session = verifySession(bearerToken(req));
+
+  try {
+    const user = await resolveSessionAccount(db, session);
+    if (!user) {
+      return res.status(401).json({ error: 'Sign in again', code: 'SESSION_INVALID' });
     }
-    req.user = user;
-    // Presence for email notifications: anyone making signed-in web/mobile
-    // requests is "here" and doesn't need those emails (throttled, fire-and-forget).
-    // Not on sign-out, which clears it.
-    if (req.path !== '/api/auth/logout') touchUserActivity(db, user.userId);
-
-    // Check for pending_agreement role and enforce agreement requirement
-    const allowedPaths = [
-      '/api/agreements/status',
-      '/api/agreements/sign',
-      '/api/agreements/current',
-      '/api/auth/logout',
-      '/api/auth/me',
-      '/api/presence'
-    ];
-
-    if (!allowedPaths.some(path => req.path === path || req.path.startsWith(path))) {
-      if (user.role === 'pending_agreement') {
-        console.log(`AGREEMENT ENFORCEMENT: Blocking access to ${req.path} for pending_agreement user ${user.email}`);
-        return res.status(403).json({
-          error: 'Agreement signature required',
-          requiresAgreement: true,
-          message: 'You must sign the user agreement before accessing this resource'
-        });
-      }
+    // Allow only the matching agreement/auth handlers. Mobile and radio also
+    // run this middleware at their router root, before a route has matched.
+    if (user.role === 'pending_agreement' && !agreementPaths.has(req.route?.path)) {
+      return res.status(403).json({ error: 'Agreement signature required', requiresAgreement: true });
     }
-
+    req.user = userContextFromRow(user);
+    req.sessionClaims = session;
+    if (req.path !== '/api/auth/logout') touchUserActivity(db, req.user.userId);
     next();
-  });
+  } catch (err) {
+    console.error('Session account lookup failed:', err.message);
+    res.status(503).json({ error: 'Authentication temporarily unavailable' });
+  }
 }
 
 // API Token middleware for external integrations
@@ -479,23 +469,20 @@ async function authenticateApiToken(req, res, next) {
 
     const apiToken = tokens[0];
     
-    // Update last used timestamp
-    await db.execute(
-      'UPDATE api_tokens SET last_used_at = NOW() WHERE id = ?',
-      [apiToken.id]
-    );
-
-    // Set token info for use in the endpoint
+    const owner = await loadAccount(db, apiToken.created_by);
+    // The reserved System user owns deliberately provisioned integration tokens.
+    const systemIntegration = owner?.id === 1 && owner.role === 'system' && owner.account_type === 'human';
+    if (!isActiveMember(owner) && !systemIntegration) {
+      return res.status(403).json({ error: 'Invalid or expired API token' });
+    }
+    const permissions = parseTokenPermissions(apiToken);
+    if (permissions && typeof permissions === 'object' && !Array.isArray(permissions) && !systemIntegration && owner.role !== 'admin') {
+      permissions.admin = false;
+    }
+    apiToken.permissions = permissions;
     req.apiToken = apiToken;
     req.isApiRequest = true;
-    
-    // If this is a user token (has created_by), set user context
-    if (apiToken.created_by) {
-      const [users] = await db.execute('SELECT * FROM users WHERE id = ?', [apiToken.created_by]);
-      if (users.length > 0) {
-        req.user = userContextFromRow(users[0]);
-      }
-    }
+    req.user = userContextFromRow(owner);
 
     // Acting user: an integration token (permissions.acting_user === true, e.g. an
     // ElevenLabs voice agent) may act on behalf of the signed-in caller so posts,
@@ -519,7 +506,7 @@ async function authenticateApiToken(req, res, next) {
         return res.status(400).json({ error: 'Invalid acting_user_id' });
       }
       const [actingRows] = await db.execute(
-        "SELECT * FROM users WHERE id = ? AND role IN ('user', 'admin', 'moderator')",
+        "SELECT * FROM users WHERE id = ? AND account_type = 'human' AND role IN ('user', 'admin', 'moderator')",
         [actingId]
       );
       if (actingRows.length === 0) {
@@ -529,6 +516,7 @@ async function authenticateApiToken(req, res, next) {
       req.actingUser = true;
     }
 
+    await db.execute('UPDATE api_tokens SET last_used_at = NOW() WHERE id = ?', [apiToken.id]);
     next();
   } catch (error) {
     console.error('API token authentication error:', error);
@@ -542,6 +530,8 @@ function userContextFromRow(row) {
     userId: row.id,
     email: row.email,
     role: row.role,
+    hourly_rate: row.hourly_rate,
+    intranet_username: row.intranet_username,
     github_username: row.github_username,
     name: row.name
   };
@@ -942,8 +932,8 @@ app.post('/api/auth/forgot-password', [
     
     // Store reset token in database
     await db.execute(
-      'INSERT INTO password_reset_tokens (user_id, token_hash, expires_at) VALUES (?, ?, ?)',
-      [user.id, tokenHash, expiresAt]
+      'INSERT INTO password_reset_tokens (user_id, token_hash, expires_at, session_version) VALUES (?, ?, ?, ?)',
+      [user.id, tokenHash, expiresAt, user.session_version]
     );
     
     // Send password reset email with link
@@ -1039,7 +1029,7 @@ app.post('/api/auth/validate-reset-token', [
     const [tokens] = await db.execute(`
       SELECT prt.*, u.email, u.name 
       FROM password_reset_tokens prt 
-      JOIN users u ON prt.user_id = u.id 
+      JOIN users u ON prt.user_id = u.id AND prt.session_version = u.session_version
       WHERE prt.token_hash = ? AND prt.expires_at > NOW() AND prt.used_at IS NULL
     `, [tokenHash]);
 
@@ -1071,7 +1061,7 @@ app.post('/api/auth/email-login', [
 
     // Find user by email (check both personal email and company email)
     const users = await findUsersByEmail(db, emailLowerCase, {
-      columns: 'id, email, company_email, name, role',
+      columns: 'id, email, company_email, name, role, account_type, session_version',
       includeCompanyEmail: true,
     });
 
@@ -1206,8 +1196,8 @@ If you weren't expecting this email, you can safely ignore it.
     if (user.role === 'deactivated') {
       return res.status(403).json({ error: 'Account is deactivated. Please contact an administrator.' });
     }
-    if (user.account_type === 'ai_agent' && user.role === 'system') {
-      return res.status(403).json({ error: 'AI agent accounts cannot sign in' });
+    if (!canSignIn(user)) {
+      return res.status(403).json({ error: 'Account is not active' });
     }
 
     // Generate secure token and 6-digit OTP
@@ -1218,8 +1208,8 @@ If you weren't expecting this email, you can safely ignore it.
 
     // Store token in database
     await db.execute(
-      'INSERT INTO email_auth_tokens (user_id, token_hash, otp_code, expires_at, ip_address, user_agent) VALUES (?, ?, ?, ?, ?, ?)',
-      [user.id, tokenHash, otpCode, expiresAt, ipAddress, userAgent]
+      'INSERT INTO email_auth_tokens (user_id, token_hash, otp_code, expires_at, ip_address, user_agent, session_version) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [user.id, tokenHash, otpCode, expiresAt, ipAddress, userAgent, user.session_version]
     );
 
     // Create login URL
@@ -1326,12 +1316,12 @@ app.post('/api/auth/verify-email-token', async (req, res) => {
       const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
 
       const [tokens] = await db.execute(
-        `SELECT eat.*, u.id as userId, u.email, u.name, u.role, u.hourly_rate, u.github_username,
+        `SELECT eat.*, u.id as userId, u.email, u.name, u.role, u.account_type, u.hourly_rate, u.github_username,
                 u.intranet_username, u.avatar_url, u.company_email, u.bio, u.department,
                 u.position, u.company, u.telephone, u.calendar_link, u.created_at,
                 u.last_login, u.company_email_created_at, u.company_email_last_reset, u.email_provider
          FROM email_auth_tokens eat
-         JOIN users u ON eat.user_id = u.id
+         JOIN users u ON eat.user_id = u.id AND eat.session_version = u.session_version
          WHERE eat.token_hash = ?
          AND eat.expires_at > NOW()
          AND eat.used_at IS NULL`,
@@ -1346,12 +1336,12 @@ app.post('/api/auth/verify-email-token', async (req, res) => {
     } else {
       // Verify by OTP
       const [tokens] = await db.execute(
-        `SELECT eat.*, u.id as userId, u.email, u.name, u.role, u.hourly_rate, u.github_username,
+        `SELECT eat.*, u.id as userId, u.email, u.name, u.role, u.account_type, u.hourly_rate, u.github_username,
                 u.intranet_username, u.avatar_url, u.company_email, u.bio, u.department,
                 u.position, u.company, u.telephone, u.calendar_link, u.created_at,
                 u.last_login, u.company_email_created_at, u.company_email_last_reset, u.email_provider
          FROM email_auth_tokens eat
-         JOIN users u ON eat.user_id = u.id
+         JOIN users u ON eat.user_id = u.id AND eat.session_version = u.session_version
          WHERE eat.otp_code = ?
          AND eat.expires_at > NOW()
          AND eat.used_at IS NULL
@@ -1367,11 +1357,12 @@ app.post('/api/auth/verify-email-token', async (req, res) => {
       tokenData = tokens[0];
     }
 
-    // Mark token as used
-    await db.execute(
-      'UPDATE email_auth_tokens SET used_at = NOW() WHERE id = ?',
+    if (!canSignIn(tokenData)) return res.status(403).json({ error: 'Account is not active' });
+    const [claimed] = await db.execute(
+      'UPDATE email_auth_tokens SET used_at = NOW() WHERE id = ? AND used_at IS NULL AND expires_at > NOW()',
       [tokenData.id]
     );
+    if (!claimed.affectedRows) return res.status(401).json({ error: 'Invalid or expired login request' });
 
     // Update last login
     await db.execute(
@@ -1380,17 +1371,7 @@ app.post('/api/auth/verify-email-token', async (req, res) => {
     );
 
     // Generate JWT token
-    const jwtToken = jwt.sign(
-      {
-        userId: tokenData.userId,
-        email: tokenData.email,
-        role: tokenData.role,
-        hourly_rate: tokenData.hourly_rate,
-        intranet_username: tokenData.intranet_username
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+    const jwtToken = signSession({ ...tokenData, id: tokenData.userId });
 
     console.log(`User ${tokenData.email} logged in via email authentication from ${ipAddress}`);
 
@@ -1444,7 +1425,7 @@ app.post('/api/auth/reset-password', [
     const [tokens] = await db.execute(`
       SELECT prt.*, u.email, u.name 
       FROM password_reset_tokens prt 
-      JOIN users u ON prt.user_id = u.id 
+      JOIN users u ON prt.user_id = u.id AND prt.session_version = u.session_version
       WHERE prt.token_hash = ? AND prt.expires_at > NOW() AND prt.used_at IS NULL
     `, [tokenHash]);
 
@@ -1458,10 +1439,11 @@ app.post('/api/auth/reset-password', [
     const hashedPassword = await bcrypt.hash(password, 10);
     
     // Update user password
-    await db.execute(
-      'UPDATE users SET password = ? WHERE id = ?',
-      [hashedPassword, tokenData.user_id]
+    const [reset] = await db.execute(
+      'UPDATE users SET password = ?, session_version = session_version + 1 WHERE id = ? AND session_version = ?',
+      [hashedPassword, tokenData.user_id, tokenData.session_version]
     );
+    if (!reset.affectedRows) return res.status(400).json({ error: 'Invalid or expired reset token' });
     
     // Check if user has company email account and sync password
     const [userAccount] = await db.execute(
@@ -1629,35 +1611,35 @@ app.get('/api/auth/me', authenticateToken, async (req, res) => {
   }
 });
 
-// Get CRM access token (for authenticated users)
+// A CRM credential identifies a member only to the configured CRM consumer.
 app.get('/api/auth/crm-token', authenticateToken, (req, res) => {
-  try {
-    // Generate a fresh token with same payload for CRM access
-    const token = jwt.sign(
-      {
-        userId: req.user.userId,
-        email: req.user.email,
-        role: req.user.role,
-        hourly_rate: req.user.hourly_rate,
-        intranet_username: req.user.intranet_username,
-        github_username: req.user.github_username
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
+  const config = crmConfig();
+  if (!config) return res.status(503).json({ error: 'CRM sign-in is not configured' });
+  if (req.query.return_url !== undefined && req.query.return_url !== config.callback) {
+    return res.status(400).json({ error: 'Unrecognized CRM return address' });
+  }
+  const token = signCrmIdentity(req.user, req.sessionClaims, config.key);
+  const callback = new URL(config.callback);
+  callback.hash = new URLSearchParams({ token }).toString();
+  res.set('Cache-Control', 'no-store').json({ success: true, token, redirectUrl: callback.href });
+});
 
-    res.json({
-      success: true,
-      token,
-      user: {
-        userId: req.user.userId,
-        email: req.user.email,
-        role: req.user.role
-      }
-    });
-  } catch (error) {
-    console.error('CRM token generation error:', error);
-    res.status(500).json({ error: 'Failed to generate CRM token' });
+// CRM checks current account authority before accepting the identity.
+app.get('/api/auth/crm-identity', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const config = crmConfig();
+  if (!config) return res.status(503).json({ error: 'CRM sign-in is not configured' });
+  const identity = verifyCrmIdentity(bearerToken(req), config.key);
+  if (!identity) return res.status(401).json({ error: 'Invalid CRM identity' });
+  try {
+    const user = await loadAccount(db, identity.userId);
+    if (!isActiveMember(user) || user.session_version !== identity.sv) {
+      return res.status(401).json({ error: 'Invalid CRM identity' });
+    }
+    res.json({ userId: user.id, email: user.email, name: user.name });
+  } catch (err) {
+    console.error('CRM account lookup failed:', err.message);
+    res.status(503).json({ error: 'Authentication temporarily unavailable' });
   }
 });
 
@@ -2437,8 +2419,8 @@ ${SITE_NAME} System`;
       return res.status(403).json({ error: 'Account has been deactivated' });
     }
     // AI agent accounts act only through the agent responder.
-    if (user.account_type === 'ai_agent' && user.role === 'system') {
-      return res.status(403).json({ error: 'AI agent accounts cannot sign in' });
+    if (!canSignIn(user)) {
+      return res.status(403).json({ error: 'Account is not active' });
     }
     
     // Verify password
@@ -2461,19 +2443,8 @@ ${SITE_NAME} System`;
     );
     
     // Generate token
-    const token = jwt.sign(
-      {
-        userId: user.id,
-        email: user.email,
-        role: user.role,
-        hourly_rate: user.hourly_rate,
-        github_username: user.github_username,
-        intranet_username: user.intranet_username
-      },
-      process.env.JWT_SECRET,
-      { expiresIn: '7d' }
-    );
-    
+    const token = signSession(user);
+
     res.json({
       token,
       user: {
@@ -6859,8 +6830,8 @@ app.put('/api/users/:userId', authenticateToken, async (req, res) => {
     // Update user profile (only update email if provided)
     if (email && email.trim()) {
       await db.execute(
-        'UPDATE users SET email = ?, other_emails = ?, bio = ?, department = ?, position = ?, company = ?, intranet_username = ?, github_username = ?, calendar_link = ?, email_notification_preference = ?, email_notification_mode = COALESCE(?, email_notification_mode), agent_embed_code = ?, email_provider = COALESCE(?, email_provider) WHERE id = ?',
-        [email.trim().toLowerCase(), other_emails?.trim() || null, bio, department, position, company, intranet_username?.trim() || null, github_username?.trim() || null, calendar_link?.trim() || null, email_notification_preference || 'company', emailNotificationModeValue, agent_embed_code?.trim() || null, emailProviderValue, userId]
+        'UPDATE users SET session_version = session_version + IF(email <=> ?, 0, 1), email = ?, other_emails = ?, bio = ?, department = ?, position = ?, company = ?, intranet_username = ?, github_username = ?, calendar_link = ?, email_notification_preference = ?, email_notification_mode = COALESCE(?, email_notification_mode), agent_embed_code = ?, email_provider = COALESCE(?, email_provider) WHERE id = ?',
+        [email.trim().toLowerCase(), email.trim().toLowerCase(), other_emails?.trim() || null, bio, department, position, company, intranet_username?.trim() || null, github_username?.trim() || null, calendar_link?.trim() || null, email_notification_preference || 'company', emailNotificationModeValue, agent_embed_code?.trim() || null, emailProviderValue, userId]
       );
     } else {
       await db.execute(
@@ -6928,10 +6899,11 @@ app.put('/api/users/:userId/password', authenticateToken, [
     const hashedPassword = await bcrypt.hash(newPassword, 10);
     
     // Update user password
-    await db.execute(
-      'UPDATE users SET password = ? WHERE id = ?',
-      [hashedPassword, userId]
+    const [changed] = await db.execute(
+      'UPDATE users SET password = ?, session_version = session_version + 1 WHERE id = ? AND session_version = ?',
+      [hashedPassword, userId, user.session_version]
     );
+    if (!changed.affectedRows) return res.status(409).json({ error: 'Account changed. Sign in again.' });
     
     // Check if user has company email account and sync password
     const [userAccount] = await db.execute(
@@ -11190,7 +11162,6 @@ async function getUserEmailConfig(userId) {
   return accounts.length > 0 ? accounts[0] : null;
 }
 
-// Get webmail inbox
 app.get('/api/webmail/inbox', authenticateToken, async (req, res) => {
   try {
     const emailConfig = await getUserEmailConfig(req.user.userId);
@@ -11759,8 +11730,8 @@ app.put('/api/admin/users/:userId/role', authenticateToken, requireAdmin, async 
     }
 
     await db.execute(
-      'UPDATE users SET role = ? WHERE id = ?',
-      [role, userId]
+      'UPDATE users SET role = ?, session_version = session_version + 1 WHERE id = ? AND NOT (role <=> ?)',
+      [role, userId, role]
     );
 
     await logRoleChange({
@@ -11789,8 +11760,8 @@ app.put('/api/admin/users/:userId/hourly-rate', authenticateToken, requireAdmin,
     const [rateBefore] = await db.execute('SELECT hourly_rate FROM users WHERE id = ?', [userId]);
 
     await db.execute(
-      'UPDATE users SET hourly_rate = ? WHERE id = ?',
-      [hourly_rate, userId]
+      'UPDATE users SET hourly_rate = ?, session_version = session_version + 1 WHERE id = ? AND NOT (hourly_rate <=> ?)',
+      [hourly_rate, userId, hourly_rate]
     );
 
     await audit.change(req, {
@@ -12100,10 +12071,11 @@ app.get('/api/auth/verify-email/:token', async (req, res) => {
     const newRole = requiresAgreement ? 'pending_agreement' : 'user';
 
     // Mark email as verified and update role
-    await db.execute(
-      'UPDATE users SET email_verified = TRUE, email_verification_token = NULL, email_verification_expires = NULL, role = ? WHERE id = ?',
-      [newRole, user.id]
+    const [verified] = await db.execute(
+      'UPDATE users SET email_verified = TRUE, email_verification_token = NULL, email_verification_expires = NULL, role = ?, session_version = session_version + 1 WHERE id = ? AND role = \'pending\' AND email_verification_token = ? AND email_verification_expires > NOW()',
+      [newRole, user.id, token]
     );
+    if (!verified.affectedRows) return res.status(400).json({ error: 'Invalid or expired verification token' });
 
     await logRoleChange({
       targetUserId: user.id, oldRole: user.role, newRole,
@@ -12272,79 +12244,62 @@ app.post('/api/agreements/sign', authenticateToken, [
       return res.status(400).json({ error: 'Digital signature must be exactly "Agree"' });
     }
     
-    // Check if user already signed this version
-    const [existing] = await db.execute(
-      'SELECT id FROM user_agreements WHERE user_id = ? AND agreement_version_id = ? AND status = "signed"',
-      [userId, agreement.id]
-    );
-    
-    if (existing.length > 0) {
-      return res.status(400).json({ error: 'You have already signed this agreement version' });
+    const conn = await db.getConnection();
+    let account;
+    let promoted = false;
+    try {
+      await conn.beginTransaction();
+      const [[current]] = await conn.execute(
+        'SELECT id, email, name, role, account_type, session_version, github_username, intranet_username FROM users WHERE id = ? FOR UPDATE',
+        [userId]
+      );
+      if (!canSignIn(current) || current.session_version !== req.sessionClaims.sv) {
+        throw new ApiError(401, 'Sign in again');
+      }
+      const [existing] = await conn.execute(
+        'SELECT id FROM user_agreements WHERE user_id = ? AND agreement_version_id = ? AND status = "signed"',
+        [userId, agreement.id]
+      );
+      if (existing.length) throw new ApiError(400, 'You have already signed this agreement version');
+
+      await conn.execute(
+        'INSERT INTO user_agreements (user_id, agreement_version_id, full_name, email, ip_address, quiz_answer, digital_signature, confirmations) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+        [userId, agreement.id, full_name, email, ip_address, quiz_answer || null, digital_signature,
+         confirmations && typeof confirmations === 'object' ? JSON.stringify(confirmations) : null]
+      );
+      if (current.role === 'pending_agreement') {
+        await conn.execute('UPDATE users SET role = "user", session_version = session_version + 1 WHERE id = ?', [userId]);
+        promoted = true;
+        current.role = 'user';
+        current.session_version++;
+      }
+      await conn.commit();
+      account = current;
+    } catch (err) {
+      await conn.rollback();
+      throw err;
+    } finally {
+      conn.release();
     }
-    
-    // Record the agreement signature
-    await db.execute(
-      'INSERT INTO user_agreements (user_id, agreement_version_id, full_name, email, ip_address, quiz_answer, digital_signature, confirmations) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
-      [userId, agreement.id, full_name, email, ip_address, quiz_answer || null, digital_signature,
-       confirmations && typeof confirmations === 'object' ? JSON.stringify(confirmations) : null]
-    );
-    
     await audit.change(req, {
       action: 'agreement.sign', entityType: 'agreement_version', entityId: agreement.id,
       metadata: { version: agreement.version, signer_user_id: userId, full_name, email,
         signed_from_ip: ip_address, confirmations: confirmations && typeof confirmations === 'object' ? confirmations : null }
     });
-
-    // Promote user from pending_agreement to user role after signing
-    const [promoted] = await db.execute(
-      'UPDATE users SET role = "user" WHERE id = ? AND role = "pending_agreement"',
-      [userId]
-    );
-    if (promoted.affectedRows > 0) {
-      await logRoleChange({
-        targetUserId: userId, oldRole: 'pending_agreement', newRole: 'user',
-        changedBy: userId, reason: `signed agreement version ${agreement.version}`, req
-      });
-    }
-
-    // Get updated user data to generate new token
-    const [updatedUser] = await db.execute(
-      'SELECT id, email, name, role, hourly_rate, github_username, intranet_username FROM users WHERE id = ?',
-      [userId]
-    );
-
-    if (updatedUser.length > 0) {
-      // Generate new JWT token with updated role
-      const newToken = jwt.sign(
-        {
-          userId: updatedUser[0].id,
-          email: updatedUser[0].email,
-          role: updatedUser[0].role,
-          hourly_rate: updatedUser[0].hourly_rate,
-          github_username: updatedUser[0].github_username,
-          intranet_username: updatedUser[0].intranet_username
-        },
-        process.env.JWT_SECRET,
-        { expiresIn: '7d' }
-      );
-
-      res.json({
-        message: 'Agreement signed successfully',
-        version: agreement.version,
-        token: newToken,
-        user: {
-          id: updatedUser[0].id,
-          email: updatedUser[0].email,
-          name: updatedUser[0].name,
-          role: updatedUser[0].role,
-          github_username: updatedUser[0].github_username,
-          intranet_username: updatedUser[0].intranet_username
-        }
-      });
-    } else {
-      res.json({ message: 'Agreement signed successfully', version: agreement.version });
-    }
+    if (promoted) await logRoleChange({
+      targetUserId: userId, oldRole: 'pending_agreement', newRole: 'user',
+      changedBy: userId, reason: `signed agreement version ${agreement.version}`, req
+    });
+    const { id, email: memberEmail, name, role, github_username, intranet_username } = account;
+    res.json({
+      message: 'Agreement signed successfully',
+      version: agreement.version,
+      token: signSession(account),
+      user: { id, email: memberEmail, name, role, github_username, intranet_username },
+    });
   } catch (error) {
+    if (error.status === 401) return res.status(401).json({ error: error.message, code: 'SESSION_INVALID' });
+    if (error instanceof ApiError) return res.status(error.status).json({ error: error.message });
     console.error('Sign agreement error:', error);
     res.status(500).json({ error: 'Failed to sign agreement' });
   }
@@ -12659,8 +12614,8 @@ app.post('/api/admin/users/:userId/request-agreement', authenticateToken, requir
     }
     
     // Update user role to pending_agreement
-    await db.execute(
-      'UPDATE users SET role = "pending_agreement" WHERE id = ?',
+    const [updated] = await db.execute(
+      'UPDATE users SET role = "pending_agreement", session_version = session_version + 1 WHERE id = ? AND role IN ("admin", "moderator", "user")',
       [userId]
     );
 
@@ -12669,6 +12624,9 @@ app.post('/api/admin/users/:userId/request-agreement', authenticateToken, requir
       changedBy: req.user.userId, reason: `agreement signature requested (version ${activeAgreement[0].version})`, req
     });
     
+    if (!updated.affectedRows && user.role !== 'pending_agreement') {
+      return res.status(409).json({ error: 'Only active members may be assigned the team agreement' });
+    }
     // Send email notification to user
     try {
       const adminName = req.user.name || 'Admin';

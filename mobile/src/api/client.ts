@@ -11,7 +11,8 @@ export const api: AxiosInstance = axios.create({ timeout: 20000, headers: { 'Con
 api.interceptors.request.use((config) => {
   const { token, workspaceUrl } = useAuthStore.getState();
   config.baseURL = `${workspaceUrl.replace(/\/$/, '')}/api`;
-  if (token) config.headers.Authorization = `Bearer ${token}`;
+  const target = new URL(config.url || '', config.baseURL);
+  if (token && target.origin === new URL(workspaceUrl).origin) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
@@ -19,17 +20,16 @@ api.interceptors.response.use(
   (r) => r,
   (error: AxiosError<any>) => {
     const status = error.response?.status;
-    const url = error.config?.url || '';
-    if (status === 403 && error.response?.data?.requiresAgreement) {
+    const { token, logout } = useAuthStore.getState();
+    const currentSession = token && error.config?.headers?.Authorization === `Bearer ${token}`;
+    if (currentSession && status === 403 && error.response?.data?.requiresAgreement) {
       useAuthStore.getState().setRequiresAgreement(true);
       return Promise.reject(error);
     }
-    if (isSessionExpired(status, error.response?.data) && !url.includes('/auth/')) {
-      // Token expired / revoked → drop that account; the root layout redirects to login
-      // (or the next signed-in account). Skip a late reply for an account we already left.
-      const sent = String(error.config?.headers?.Authorization || '');
-      const { token, logout } = useAuthStore.getState();
-      if (token && sent === `Bearer ${token}`) logout();
+    const rejected = error.response?.data?.code === 'SESSION_INVALID' ||
+      (isSessionExpired(status, error.response?.data) && !error.config?.url?.includes('/auth/'));
+    if (currentSession && rejected) {
+      void logout();
     }
     return Promise.reject(error);
   }
