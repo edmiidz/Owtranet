@@ -15,6 +15,12 @@ Google requests identity, email, Gmail metadata and read access to events on cal
 
 The web client’s callback stays inside the same browser tab and signed-in Owtranet session. Each flow has a random state and PKCE verifier and may be redeemed once in ten minutes. The server uses the provider access token only while assembling the response. Owtranet retains no provider access or refresh tokens between previews. A process restart or a second authorization in the same session invalidates the prior pending preview. Configure access logs to omit the query string for the OAuth callback; logs for upstream load balancers are configured separately.
 
+## Privacy notice for your instance
+
+Publish a privacy notice that testers can read before connecting. Link it from your provider app registration and make it accessible from your instance. Identify the operator and a contact for questions or deletion requests. Describe what the instance reads, why, who receives the data, and how long the deployment keeps it, including any proxy logs, monitoring or backups. For Google, address the Workspace API User Data Policy and its Limited Use requirements based on your actual practices.
+
+The connector checks the provider identity, reads inbox item IDs, senders, subjects and received times, and processes event IDs, titles, start and end dates or times, all-day status and cancellations. Its server uses the access token during the request and returns the preview to the signed-in browser. **Clear preview** clears the displayed results. To revoke the provider grant, remove the app in your Google Account’s third-party connections or in Microsoft My Apps. Ask your Microsoft tenant administrator about consent granted for the organization.
+
 ## Try the pilot
 
 1. Choose Microsoft 365 or Google Workspace in the member’s profile, then open **Mail and calendar**.

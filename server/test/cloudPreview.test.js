@@ -27,7 +27,7 @@ function transport(options = {}) {
     if (opts.method === 'POST') {
       assert.equal(opts.body.get('grant_type'), 'authorization_code');
       assert.equal(opts.body.get('code_verifier'), options.verifier || opts.body.get('code_verifier'));
-      return ok({ access_token: 'fixture-access', token_type: 'Bearer' });
+      return ok({ access_token: 'fixture-access', token_type: 'Bearer', scope: options.scope });
     }
     assert.equal(opts.headers.Authorization, 'Bearer fixture-access');
     if (options.onRead) options.onRead();
@@ -133,6 +133,27 @@ for (const provider of ['google_workspace', 'microsoft_365']) {
     assert.ok(!JSON.stringify(result).includes('fixture-access'));
   });
 }
+
+test('Google partial grants stop before any resource request', async () => {
+  const cfg = configFor('google_workspace', env);
+  for (const declined of cfg.scopes) {
+    const scope = cfg.scopes.filter((name) => name !== declined).join(' ');
+    const { send, calls } = transport({ scope });
+    await assert.rejects(readPreview(cfg, 'code', 'verifier', send), { status: 403 }, declined);
+    assert.deepEqual(calls.map(({ url }) => url.href), [cfg.token]);
+  }
+});
+
+test('Google accepts a full grant with the canonical email scope', async () => {
+  const cfg = configFor('google_workspace', env);
+  const scope = cfg.scopes
+    .map((name) => (name === 'email' ? 'https://www.googleapis.com/auth/userinfo.email' : name))
+    .join(' ');
+  const { send } = transport({ scope });
+  const preview = await readPreview(cfg, 'code', 'verifier', send);
+  assert.equal(preview.messages[0].subject, 'Pilot inbox');
+  assert.equal(preview.events[0].title, 'Pilot agenda');
+});
 
 test('an unapproved Workspace domain is rejected before reading mail or calendar', async () => {
   const { send, calls } = transport({ domain: 'unlisted.invalid' });

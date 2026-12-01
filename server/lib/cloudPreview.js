@@ -123,6 +123,13 @@ async function readPreview(config, code, verifier, fetchImpl = fetch, now = new 
   const start = now.toISOString();
   const end = new Date(now.getTime() + 7 * 86400000).toISOString();
   if (config.provider === 'google_workspace') {
+    // OAuth permits an omitted token scope when every requested scope was granted.
+    if (auth.scope !== undefined) {
+      if (typeof auth.scope !== 'string') throw new ProviderError(403);
+      const granted = new Set(auth.scope.split(' '));
+      if (granted.has('https://www.googleapis.com/auth/userinfo.email')) granted.add('email');
+      if (!config.scopes.every((scope) => granted.has(scope))) throw new ProviderError(403);
+    }
     const identity = await get('https://openidconnect.googleapis.com/v1/userinfo');
     if (
       !identity.sub ||

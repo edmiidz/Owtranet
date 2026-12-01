@@ -77,10 +77,18 @@ function PreviewPage({ provider, enabled }: { provider: string; enabled: boolean
         <p>This preview is unavailable for your current provider.</p>
       ) : (
         <>
-          <p>
-            Preview up to five inbox messages and up to ten calendar events for the coming week. Closing
-            this page clears the preview.
-          </p>
+          <div className="space-y-2">
+            <p>
+              When you load a preview, this Owtranet server checks your {name} account address and reads
+              the sender, subject and received time of up to five inbox messages. It also reads titles
+              and dates or times for up to ten events on your primary calendar in the next seven days.
+            </p>
+            <p>
+              The server keeps your provider access token only while fetching this preview for your
+              signed-in browser. The results stay in this page’s memory until you select{' '}
+              <strong>Clear preview</strong> or leave the page.
+            </p>
+          </div>
           {callback.has('cancelled') && <p role="status">Account authorization was cancelled or expired.</p>}
           {error && (
             <p role="alert" className="text-red-700">
