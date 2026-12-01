@@ -26,7 +26,9 @@ const { getRateToBase } = require('./server/lib/exchangeRates'); // base-currenc
 const { findMissing: findMissingSchema, formatReport: formatSchemaReport } = require('./server/lib/schemaCheck');
 const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUserActivity, clearUserActivity, checkEmailNotification } = require('./server/lib/emailNotifications');
 const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
-const { canUserViewPost } = require('./server/lib/postVisibility');
+const { visiblePostsWhere } = require('./server/lib/postVisibility');
+const { visibleNotificationsWhere } = require('./server/lib/notificationVisibility');
+const { getMemberProfile } = require('./server/lib/memberProfile');
 const postRevisions = require('./server/lib/postRevisions'); // post version history
 require('dotenv').config();
 
@@ -723,49 +725,30 @@ async function processMentions(content, entityType, entityId, userId, mentioning
 
     if (userRows.length > 0) {
       const mentionedUserId = userRows[0].id;
-      await db.execute(
-        'INSERT INTO mentions (user_id, mentioned_user_id, mentionable_type, mentionable_id) VALUES (?, ?, ?, ?)',
-        [userId, mentionedUserId, entityType, entityId]
-      );
-
-      // AI agents answer in the thread (createAgentResponder) instead of
-      // getting a notification or an e-mail.
-      if (userRows[0].account_type === 'ai_agent') continue;
-
       // Create notification with proper navigation data
       let notificationData = { entityType, entityId };
       
       // For comments, include post information for navigation
-      if (entityType === 'comment') {
-        const [commentData] = await db.execute(
-          'SELECT p.slug, p.id as postId, p.title FROM comments c JOIN posts p ON c.post_id = p.id WHERE c.id = ?',
-          [entityId]
+      if (entityType === 'comment' || entityType === 'post') {
+        const visibility = forumVisibility({ userId: mentionedUserId });
+        const from = entityType === 'comment' ? 'posts p JOIN comments c ON c.post_id = p.id WHERE c.id = ?' : 'posts p WHERE p.id = ?';
+        const [[post]] = await db.execute(
+          `SELECT p.id, p.slug, p.title FROM ${from} AND ${visibility.sql}`, [entityId, ...visibility.params]
         );
-        if (commentData.length > 0) {
-          notificationData.slug = commentData[0].slug;
-          notificationData.postId = commentData[0].postId;
-          notificationData.postTitle = commentData[0].title;
-        }
-      } else if (entityType === 'post') {
-        const [postData] = await db.execute(
-          'SELECT slug, title FROM posts WHERE id = ?',
-          [entityId]
-        );
-        if (postData.length > 0) {
-          notificationData.slug = postData[0].slug;
-          notificationData.postTitle = postData[0].title;
-        }
+        if (!post) continue;
+        notificationData.postId = post.id;
+        notificationData.slug = post.slug;
+        notificationData.postTitle = post.title;
       } else if (entityType === 'group_message') {
-        // Group chat mention: the client needs the group to open the right chat.
-        const [groupData] = await db.execute(
-          'SELECT g.id, g.name, g.display_name FROM group_messages gm JOIN `groups` g ON g.id = gm.group_id WHERE gm.id = ?',
-          [entityId]
+        const [[group]] = await db.execute(
+          `SELECT g.id, g.name, g.display_name FROM group_messages msg JOIN \`groups\` g ON g.id = msg.group_id
+           JOIN group_members m ON m.group_id = g.id
+           WHERE msg.id = ? AND m.user_id = ? AND g.is_active = 1 AND msg.is_deleted = 0`, [entityId, mentionedUserId]
         );
-        if (groupData.length > 0) {
-          notificationData.groupId = groupData[0].id;
-          notificationData.groupName = groupData[0].name;
-          notificationData.groupDisplayName = groupData[0].display_name;
-        }
+        if (!group) continue;
+        notificationData.groupId = group.id;
+        notificationData.groupName = group.name;
+        notificationData.groupDisplayName = group.display_name;
       } else if (entityType === 'task') {
         notificationData.taskId = entityId;
       } else if (entityType === 'task_comment') {
@@ -775,6 +758,15 @@ async function processMentions(content, entityType, entityId, userId, mentioning
         );
         if (taskData.length > 0) notificationData.taskId = taskData[0].task_id;
       }
+
+      await db.execute(
+        'INSERT INTO mentions (user_id, mentioned_user_id, mentionable_type, mentionable_id) VALUES (?, ?, ?, ?)',
+        [userId, mentionedUserId, entityType, entityId]
+      );
+
+      // AI agents answer in the thread (createAgentResponder) instead of
+      // getting a notification or an e-mail.
+      if (userRows[0].account_type === 'ai_agent') continue;
 
       const mentionWhere = {
         post: 'In a forum post',
@@ -3948,6 +3940,27 @@ async function setPostEditors(postId, editorUsers, grantedBy, visibility) {
   return ids;
 }
 
+function forumVisibility(viewer) {
+  return visiblePostsWhere('p', viewer?.userId ?? null);
+}
+
+async function findVisibleForumPost(id, viewer) {
+  const visibility = forumVisibility(viewer);
+  const [[post]] = await db.execute(
+    `SELECT p.* FROM posts p WHERE p.id = ? AND ${visibility.sql}`, [id, ...visibility.params]
+  );
+  return post;
+}
+
+async function findVisibleComment(id, viewer) {
+  const visibility = forumVisibility(viewer);
+  const [[comment]] = await db.execute(
+    `SELECT c.* FROM comments c JOIN posts p ON p.id = c.post_id
+     WHERE c.id = ? AND ${visibility.sql}`, [id, ...visibility.params]
+  );
+  return comment;
+}
+
 // True if the user may edit the post body: the author, an admin, or a co-editor.
 async function canEditPost(post, user) {
   if (!user) return false;
@@ -4137,16 +4150,8 @@ app.put('/api/posts/:id', authenticateToken, [
     } = req.body;
 
     // Check if post exists and user has permission to edit
-    const [existingPosts] = await db.execute(
-      'SELECT * FROM posts WHERE id = ?',
-      [id]
-    );
-
-    if (existingPosts.length === 0) {
-      return res.status(404).json({ error: 'Post not found' });
-    }
-
-    const post = existingPosts[0];
+    const post = await findVisibleForumPost(id, req.user);
+    if (!post) return res.status(404).json({ error: 'Post not found' });
 
     // Author, admin, or a co-editor can edit
     if (!(await canEditPost(post, req.user))) {
@@ -4358,14 +4363,6 @@ function parseRevisionParams(req, res) {
   return { postId, revisionNumber };
 }
 
-async function loadPostForHistory(postId) {
-  const [rows] = await db.execute(
-    'SELECT id, user_id, title, content, visibility, slug, created_at, updated_at FROM posts WHERE id = ?',
-    [postId]
-  );
-  return rows[0] || null;
-}
-
 const HISTORY_FORBIDDEN = 'Only the author, co-editors and admins can see the history of this post';
 // `keepSession: true` tells the web client this 403 is "not allowed to see this",
 // not "your session is invalid", so it shows the message instead of signing out.
@@ -4375,7 +4372,7 @@ app.get('/api/posts/:id/revisions', authenticateToken, async (req, res) => {
   try {
     const params = parseRevisionParams(req, res);
     if (!params) return;
-    const post = await loadPostForHistory(params.postId);
+    const post = await findVisibleForumPost(params.postId, req.user);
     if (!post) return res.status(404).json({ error: 'Post not found' });
     if (!(await canEditPost(post, req.user))) {
       return res.status(403).json({ error: HISTORY_FORBIDDEN, keepSession: true });
@@ -4398,7 +4395,7 @@ app.get('/api/posts/:id/revisions/:n', authenticateToken, async (req, res) => {
   try {
     const params = parseRevisionParams(req, res);
     if (!params) return;
-    const post = await loadPostForHistory(params.postId);
+    const post = await findVisibleForumPost(params.postId, req.user);
     if (!post) return res.status(404).json({ error: 'Post not found' });
     if (!(await canEditPost(post, req.user))) {
       return res.status(403).json({ error: HISTORY_FORBIDDEN, keepSession: true });
@@ -4422,7 +4419,7 @@ app.post('/api/posts/:id/revisions/:n/restore', authenticateToken, async (req, r
   try {
     const params = parseRevisionParams(req, res);
     if (!params) return;
-    const post = await loadPostForHistory(params.postId);
+    const post = await findVisibleForumPost(params.postId, req.user);
     if (!post) return res.status(404).json({ error: 'Post not found' });
     if (!(await canEditPost(post, req.user))) {
       return res.status(403).json({ error: 'Permission denied', keepSession: true });
@@ -4478,16 +4475,8 @@ app.delete('/api/posts/:id', authenticateToken, async (req, res) => {
     const { id } = req.params;
 
     // Check if post exists and user has permission to delete
-    const [existingPosts] = await db.execute(
-      'SELECT * FROM posts WHERE id = ?',
-      [id]
-    );
-
-    if (existingPosts.length === 0) {
-      return res.status(404).json({ error: 'Post not found' });
-    }
-
-    const post = existingPosts[0];
+    const post = await findVisibleForumPost(id, req.user);
+    if (!post) return res.status(404).json({ error: 'Post not found' });
 
     // Only author or admin can delete
     if (post.user_id !== req.user.userId && req.user.role !== 'admin') {
@@ -4526,31 +4515,20 @@ app.delete('/api/posts/:id', authenticateToken, async (req, res) => {
 app.get('/api/posts/id/:id', authenticateToken, async (req, res) => {
   try {
     const { id } = req.params;
-    const userId = req.user.userId;
+    const visibility = forumVisibility(req.user);
 
     const [posts] = await db.execute(`
       SELECT p.*, u.name as author_name, u.github_username, u.avatar_url
       FROM posts p
       JOIN users u ON p.user_id = u.id
-      WHERE p.id = ?
-    `, [id]);
+      WHERE p.id = ? AND ${visibility.sql}
+    `, [id, ...visibility.params]);
     
     if (posts.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
     }
     
     const post = posts[0];
-
-    // Same rule as GET /api/posts/:slug: visibility, plus co-editors always.
-    if (!(await canUserViewPost(db, post, userId))) {
-      const [editor] = await db.execute(
-        'SELECT 1 FROM post_editors WHERE post_id = ? AND user_id = ? LIMIT 1',
-        [post.id, userId]
-      );
-      if (editor.length === 0) {
-        return res.status(404).json({ error: 'Post not found' }); // hide that it exists
-      }
-    }
 
     // Get tags
     const [tags] = await db.execute(`
@@ -4586,7 +4564,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
     const page = parseInt(req.query.page) || 1;
     const limit = parseInt(req.query.limit) || 20;
     const offset = (page - 1) * limit;
-    const userId = req.user?.userId;
+    const visibility = forumVisibility(req.user);
     const tagSlug = req.query.tag;
 
     // Get sort parameter
@@ -4624,7 +4602,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
     `;
 
     // Add tag filtering if requested
-    const queryParams = [userId, userId, userId];
+    const queryParams = [...visibility.params];
     if (tagSlug) {
       baseQuery += `
         JOIN post_tags pt ON p.id = pt.post_id
@@ -4634,15 +4612,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
     }
 
     baseQuery += `
-      WHERE (
-        p.visibility = 'all_members' OR
-        p.visibility IS NULL OR
-        p.user_id = ? OR
-        p.id IN (SELECT pe.post_id FROM post_editors pe WHERE pe.user_id = ?) OR
-        (p.visibility = 'specific_members' AND p.id IN (
-          SELECT pv.post_id FROM post_visibility pv WHERE pv.user_id = ?
-        ))
-      )
+      WHERE ${visibility.sql}
     `;
 
     // Only filter out empty content posts for feed view (dashboard)
@@ -4697,7 +4667,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
       FROM posts p
     `;
 
-    const countParams = [userId, userId, userId];
+    const countParams = [...visibility.params];
     if (tagSlug) {
       countQuery += `
         JOIN post_tags pt ON p.id = pt.post_id
@@ -4707,15 +4677,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
     }
 
     countQuery += `
-      WHERE (
-        p.visibility = 'all_members' OR
-        p.visibility IS NULL OR
-        p.user_id = ? OR
-        p.id IN (SELECT pe.post_id FROM post_editors pe WHERE pe.user_id = ?) OR
-        (p.visibility = 'specific_members' AND p.id IN (
-          SELECT pv.post_id FROM post_visibility pv WHERE pv.user_id = ?
-        ))
-      )
+      WHERE ${visibility.sql}
     `;
 
     const [countResult] = await db.execute(countQuery, countParams);
@@ -4775,7 +4737,8 @@ app.get('/api/tags', authenticateToken, async (req, res) => {
 app.get('/api/posts/:slug', authenticateToken, async (req, res) => {
   try {
     const { slug } = req.params;
-    const userId = req.user?.userId;
+    const userId = req.user.userId;
+    const visibility = forumVisibility(req.user);
     
     // Get post with author info first to check visibility
     const [posts] = await db.execute(`
@@ -4785,9 +4748,9 @@ app.get('/api/posts/:slug', authenticateToken, async (req, res) => {
       FROM posts p
       JOIN users u ON p.user_id = u.id
       LEFT JOIN likes l ON l.likeable_type = 'post' AND l.likeable_id = p.id
-      WHERE p.slug = ?
+      WHERE p.slug = ? AND ${visibility.sql}
       GROUP BY p.id
-    `, [slug]);
+    `, [slug, ...visibility.params]);
     
     if (posts.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
@@ -4804,29 +4767,6 @@ app.get('/api/posts/:slug', authenticateToken, async (req, res) => {
     `, [post.id]);
     const isEditor = editorRows.some(u => u.id === userId);
 
-    // Check visibility permissions (treat NULL as all_members for legacy posts)
-    if (post.visibility === 'author_only' && post.user_id !== userId && !isEditor) {
-      return res.status(403).json({ error: 'Post not found' }); // Hide that it exists
-    }
-
-    if (post.visibility === 'specific_members') {
-      // Allow author and co-editors to always see the post
-      if (post.user_id !== userId && !isEditor) {
-        // Check if user has explicit access
-        const [access] = await db.execute(
-          'SELECT 1 FROM post_visibility WHERE post_id = ? AND user_id = ?',
-          [post.id, userId]
-        );
-        
-        if (access.length === 0) {
-          return res.status(403).json({ error: 'Post not found' }); // Hide that it exists
-        }
-      }
-    }
-    
-    // If visibility is NULL or all_members, allow access to any authenticated user
-    
-    // If we get here, user has permission to view the post
     // Increment view count only for authorized views
     await db.execute(
       'UPDATE posts SET view_count = view_count + 1 WHERE slug = ?',
@@ -4901,8 +4841,8 @@ app.get('/api/posts/:slug', authenticateToken, async (req, res) => {
 // thread unless opts.fromAgent — an agent's own reply never
 // summons another agent.
 async function createComment(postId, user, content, parentId = null, opts = {}) {
-  const [posts] = await db.execute('SELECT user_id, title, slug FROM posts WHERE id = ?', [postId]);
-  if (posts.length === 0) throw new ApiError(404, 'Post not found');
+  const post = await findVisibleForumPost(postId, user);
+  if (!post) throw new ApiError(404, 'Post not found');
 
   // A reply must point at a comment on this same post.
   let parent = null;
@@ -4921,7 +4861,6 @@ async function createComment(postId, user, content, parentId = null, opts = {}) 
 
   await processMentions(content, 'comment', commentId, user.userId, user);
 
-  const post = posts[0];
   const agentsSummoned = opts.fromAgent ? [] : await agentResponder.handleMentions({
     type: 'comment', id: commentId, postId, postAuthorId: post.user_id, content,
     author: { userId: user.userId, name: user.name }
@@ -5040,16 +4979,8 @@ app.put('/api/comments/:id', authenticateToken, [
     const { content } = req.body;
 
     // Check if comment exists and user has permission
-    const [comments] = await db.execute(
-      'SELECT user_id, post_id, content FROM comments WHERE id = ?',
-      [id]
-    );
-
-    if (comments.length === 0) {
-      return res.status(404).json({ error: 'Comment not found' });
-    }
-
-    const comment = comments[0];
+    const comment = await findVisibleComment(id, req.user);
+    if (!comment) return res.status(404).json({ error: 'Comment not found' });
 
     // Only comment author or admin can edit
     if (comment.user_id !== req.user.userId && req.user.role !== 'admin') {
@@ -5081,16 +5012,8 @@ app.delete('/api/comments/:id', authenticateToken, async (req, res) => {
     const { id } = req.params;
 
     // Check if comment exists and user has permission
-    const [comments] = await db.execute(
-      'SELECT user_id, post_id, content, created_at FROM comments WHERE id = ?',
-      [id]
-    );
-
-    if (comments.length === 0) {
-      return res.status(404).json({ error: 'Comment not found' });
-    }
-
-    const comment = comments[0];
+    const comment = await findVisibleComment(id, req.user);
+    if (!comment) return res.status(404).json({ error: 'Comment not found' });
 
     // Only comment author or admin can delete
     if (comment.user_id !== req.user.userId && req.user.role !== 'admin') {
@@ -5102,7 +5025,7 @@ app.delete('/api/comments/:id', authenticateToken, async (req, res) => {
     await db.execute('DELETE FROM mentions WHERE mentionable_type = "comment" AND mentionable_id = ?', [id]);
     
     // Delete replies to this comment
-    await db.execute('DELETE FROM comments WHERE parent_id = ?', [id]);
+    await db.execute('DELETE FROM comments WHERE parent_id = ? AND post_id = ?', [id, comment.post_id]);
     
     // Finally delete the comment
     await db.execute('DELETE FROM comments WHERE id = ?', [id]);
@@ -5138,6 +5061,9 @@ app.post('/api/likes', authenticateToken, async (req, res) => {
       return res.status(400).json({ error: 'Invalid value' });
     }
     
+    const target = type === 'post' ? await findVisibleForumPost(id, req.user) : await findVisibleComment(id, req.user);
+    if (!target) return res.status(404).json({ error: 'Content not found' });
+
     if (value === 0) {
       // Remove like
       await db.execute(
@@ -5176,6 +5102,37 @@ app.post('/api/likes', authenticateToken, async (req, res) => {
 
 // ===================== GROUP CHAT ENDPOINTS =====================
 
+function validateGroupReplyId() {
+  return body('reply_to_id').optional({ values: 'null' }).custom((value) => {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !/^\+?\d+$/.test(value))) {
+      return false;
+    }
+    const id = Number(value);
+    return Number.isInteger(id) && id > 0 && id <= 2_147_483_647;
+  }).withMessage('reply_to_id must be a message id').bail().toInt();
+}
+
+async function insertGroupMessage(groupId, senderId, content, replyToId = null) {
+  const contentHtml = markdownToHtml(content);
+  // Resolve the parent in the insert so a reply requires an active parent in this group.
+  const [result] = replyToId === null
+    ? await db.execute(
+      'INSERT INTO group_messages (group_id, sender_id, content, content_html) VALUES (?, ?, ?, ?)',
+      [groupId, senderId, content, contentHtml]
+    )
+    : await db.execute(
+      `INSERT INTO group_messages (group_id, sender_id, content, content_html, reply_to_id)
+       SELECT parent.group_id, ?, ?, ?, parent.id
+       FROM group_messages parent
+       WHERE parent.id = ? AND parent.group_id = ? AND parent.is_deleted = 0`,
+      [senderId, content, contentHtml, replyToId, groupId]
+    );
+  if (result.affectedRows !== 1) {
+    throw new ApiError(404, 'reply_to_id is not a message in this group');
+  }
+  return result.insertId;
+}
+
 // Get user's groups for group chat
 app.get('/api/group-chat/groups', authenticateToken, async (req, res) => {
   try {
@@ -5190,11 +5147,11 @@ app.get('/api/group-chat/groups', authenticateToken, async (req, res) => {
       LEFT JOIN group_message_reads gmr ON g.id = gmr.group_id AND gmr.user_id = ?
       LEFT JOIN group_messages gm_unread ON g.id = gm_unread.group_id 
         AND gm_unread.created_at > COALESCE(gmr.last_read_at, '1970-01-01')
-        AND gm_unread.sender_id != ?
+        AND gm_unread.sender_id != ? AND gm_unread.is_deleted = 0
       LEFT JOIN (
         SELECT group_id, content, created_at, sender_id,
                ROW_NUMBER() OVER (PARTITION BY group_id ORDER BY created_at DESC) as rn
-        FROM group_messages
+        FROM group_messages WHERE is_deleted = 0
       ) last_msg ON g.id = last_msg.group_id AND last_msg.rn = 1
       LEFT JOIN users sender ON last_msg.sender_id = sender.id
       WHERE gm.user_id = ? AND g.is_active = 1
@@ -5232,7 +5189,7 @@ app.get('/api/group-chat/:groupId/messages', authenticateToken, async (req, res)
     // Get messages with sender information and like counts
     const [messages] = await db.execute(
       `SELECT gm.id, gm.group_id, gm.sender_id, gm.content, gm.content_html,
-              gm.message_type, gm.reply_to_id, gm.is_edited, gm.edited_at, gm.is_deleted,
+              gm.message_type, rm.id AS reply_to_id, gm.is_edited, gm.edited_at, gm.is_deleted,
               gm.created_at, gm.updated_at,
               u.name as sender_name,
               u.github_username as sender_github_username,
@@ -5243,7 +5200,7 @@ app.get('/api/group-chat/:groupId/messages', authenticateToken, async (req, res)
               EXISTS(SELECT 1 FROM likes WHERE likeable_type = 'group_message' AND likeable_id = gm.id AND user_id = ?) as user_liked
        FROM group_messages gm
        JOIN users u ON gm.sender_id = u.id
-       LEFT JOIN group_messages rm ON rm.id = gm.reply_to_id
+       LEFT JOIN group_messages rm ON rm.id = gm.reply_to_id AND rm.group_id = gm.group_id
        LEFT JOIN users ru ON ru.id = rm.sender_id
        WHERE gm.group_id = ? AND gm.is_deleted = 0
        ORDER BY gm.created_at DESC
@@ -5260,7 +5217,8 @@ app.get('/api/group-chat/:groupId/messages', authenticateToken, async (req, res)
 
 // Send group chat message
 app.post('/api/group-chat/:groupId/messages', authenticateToken, [
-  body('content').trim().isLength({ min: 1, max: 2000 })
+  body('content').trim().isLength({ min: 1, max: 2000 }),
+  validateGroupReplyId()
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -5281,14 +5239,7 @@ app.post('/api/group-chat/:groupId/messages', authenticateToken, [
       return res.status(403).json({ error: 'Not a member of this group' });
     }
 
-    const contentHtml = markdownToHtml(content);
-    
-    const [result] = await db.execute(
-      'INSERT INTO group_messages (group_id, sender_id, content, content_html, reply_to_id) VALUES (?, ?, ?, ?, ?)',
-      [groupId, req.user.userId, content, contentHtml, reply_to_id || null]
-    );
-
-    const messageId = result.insertId;
+    const messageId = await insertGroupMessage(groupId, req.user.userId, content, reply_to_id);
 
     // Update read status for sender
     await db.execute(`
@@ -5310,8 +5261,7 @@ app.post('/api/group-chat/:groupId/messages', authenticateToken, [
       agentsSummoned
     });
   } catch (error) {
-    console.error('Send group message error:', error);
-    res.status(500).json({ error: 'Failed to send group message' });
+    sendApiError(res, error, 'Failed to send group message');
   }
 });
 
@@ -5329,6 +5279,9 @@ app.put('/api/group-chat/:groupId/messages/:messageId', authenticateToken, [
     const groupId = parseInt(req.params.groupId);
     const messageId = parseInt(req.params.messageId);
 
+    if (!(await isChatGroupMember(groupId, req.user.userId))) {
+      return res.status(403).json({ error: 'Not a member of this group' });
+    }
     const [rows] = await db.execute(
       'SELECT id, sender_id, content FROM group_messages WHERE id = ? AND group_id = ? AND is_deleted = 0',
       [messageId, groupId]
@@ -5345,15 +5298,20 @@ app.put('/api/group-chat/:groupId/messages/:messageId', authenticateToken, [
       return res.json({ success: true, unchanged: true });
     }
     const contentHtml = markdownToHtml(content);
-    await db.execute(
-      'UPDATE group_messages SET content = ?, content_html = ?, is_edited = 1, edited_at = NOW() WHERE id = ?',
-      [content, contentHtml, messageId]
+    const [edit] = await db.execute(
+      `UPDATE group_messages m JOIN group_members member ON member.group_id = m.group_id AND member.user_id = m.sender_id
+       SET m.content = ?, m.content_html = ?, m.is_edited = 1, m.edited_at = NOW()
+       WHERE m.id = ? AND m.group_id = ? AND m.sender_id = ? AND m.is_deleted = 0`,
+      [content, contentHtml, messageId, groupId, req.user.userId]
     );
+    if (!edit.affectedRows) return res.status(404).json({ error: 'Message not found' });
     const [[updated]] = await db.execute(
-      'SELECT content, content_html, is_edited, edited_at, updated_at FROM group_messages WHERE id = ?',
-      [messageId]
+      `SELECT m.content, m.content_html, m.is_edited, m.edited_at, m.updated_at FROM group_messages m
+       JOIN group_members member ON member.group_id = m.group_id AND member.user_id = ?
+       WHERE m.id = ? AND m.is_deleted = 0`,
+      [req.user.userId, messageId]
     );
-
+    if (!updated) return res.status(404).json({ error: 'Message not found' });
     res.json({ success: true, data: { id: messageId, ...updated, is_edited: !!updated.is_edited } });
   } catch (error) {
     console.error('Edit group message error:', error);
@@ -5376,6 +5334,11 @@ app.put('/api/group-chat/:groupId/read', authenticateToken, async (req, res) => 
     if (membership.length === 0) {
       return res.status(403).json({ error: 'Not a member of this group' });
     }
+
+    const [[message]] = await db.execute(
+      'SELECT id FROM group_messages WHERE id = ? AND group_id = ? AND is_deleted = 0', [messageId ?? null, groupId]
+    );
+    if (!message) return res.status(404).json({ error: 'Message not found' });
 
     await db.execute(`
       INSERT INTO group_message_reads (group_id, user_id, last_read_message_id, last_read_at)
@@ -5407,7 +5370,7 @@ app.post('/api/group-chat/:groupId/messages/:messageId/like', authenticateToken,
 
     // Check if message exists in this group
     const [msgs] = await db.execute(
-      'SELECT id FROM group_messages WHERE id = ? AND group_id = ?',
+      'SELECT id FROM group_messages WHERE id = ? AND group_id = ? AND is_deleted = 0',
       [messageId, groupId]
     );
     if (msgs.length === 0) {
@@ -6702,89 +6665,9 @@ app.get('/api/users/:username', authenticateToken, async (req, res, next) => {
     // (returning "User not found" for every @mention lookup). Hand off instead.
     if (username === 'search') return next();
 
-    let users;
-    
-    // Handle ID-based lookup (format: "id:123")
-    if (username.startsWith('id:')) {
-      const userId = username.substring(3);
-      [users] = await db.execute(
-        `SELECT id, email, name, github_username, intranet_username, avatar_url, bio,
-                department, position, company, company_email, role, created_at, last_login, calendar_link,
-                email_notification_preference, email_notification_mode, agent_embed_code, email_provider, account_type
-         FROM users WHERE id = ?`,
-        [userId]
-      );
-    } else {
-      // Handle username-based lookup (ONLY intranet_username, no github_username fallback)
-      [users] = await db.execute(
-        `SELECT id, email, name, github_username, intranet_username, avatar_url, bio,
-                department, position, company, company_email, role, created_at, last_login, calendar_link,
-                email_notification_preference, email_notification_mode, agent_embed_code, email_provider, account_type
-         FROM users WHERE intranet_username = ?`,
-        [username]
-      );
-      // An AI agent's @handle can differ from its username, so
-      // /profile/<handle> resolves too.
-      if (users.length === 0) {
-        [users] = await db.execute(
-          `SELECT u.id, u.email, u.name, u.github_username, u.intranet_username, u.avatar_url, u.bio,
-                  u.department, u.position, u.company, u.company_email, u.role, u.created_at, u.last_login, u.calendar_link,
-                  u.email_notification_preference, u.email_notification_mode, u.agent_embed_code, u.email_provider, u.account_type
-           FROM ai_agents a JOIN users u ON u.id = a.user_id WHERE a.handle = ?`,
-          [username]
-        );
-      }
-    }
-    
-    if (users.length === 0) {
-      return res.status(404).json({ error: 'User not found' });
-    }
-    
-    const user = users[0];
-
-    if (user.account_type === 'ai_agent') {
-      const [agentRows] = await db.execute(
-        `SELECT handle, kind, tagline, description, elevenlabs_agent_id, skill_command, skill_url, responds_to_mentions
-         FROM ai_agents WHERE user_id = ?`,
-        [user.id]
-      );
-      user.ai_agent = agentRows[0] || null;
-      // Agent accounts are not mailboxes; don't show the placeholder address.
-      if (user.role === 'system') user.email = null;
-    }
-    
-    // Get user's posts
-    const [posts] = await db.execute(
-      'SELECT id, title, slug, created_at FROM posts WHERE user_id = ? ORDER BY created_at DESC LIMIT 10',
-      [user.id]
-    );
-    
-    // Get user's GitHub issues
-    const [issues] = await db.execute(
-      'SELECT * FROM github_issues WHERE assignee_github_username = ? ORDER BY updated_at DESC LIMIT 10',
-      [username]
-    );
-
-    // Get user's total investment
-    const [investmentData] = await db.execute(`
-      SELECT COALESCE(SUM(
-        CASE
-          WHEN d.type = 'member_payment' AND d.user_id = ? THEN d.amount * d.risk_multiplier
-          WHEN d.type = 'member_payment' AND d.nominee_user_id = ? THEN -(d.amount * d.risk_multiplier)
-          WHEN d.type != 'member_payment' AND (d.user_id = ? OR d.nominee_user_id = ?)
-            THEN COALESCE(d.theoretical_value_usd, d.amount, 0)
-          ELSE 0
-        END
-      ), 0) as total_investment
-      FROM deliverables d
-      WHERE (d.user_id = ? OR d.nominee_user_id = ?) AND d.status IN ('approved', 'paid')
-    `, [user.id, user.id, user.id, user.id, user.id, user.id]);
-
-    user.posts = posts;
-    user.github_issues = issues;
-    user.total_investment = parseFloat(investmentData[0]?.total_investment || 0);
-
-    res.json(user);
+    const profile = await getMemberProfile(db, username, req.user);
+    if (!profile) return res.status(404).json({ error: 'User not found' });
+    res.set('Cache-Control', 'private, no-store').json(profile);
   } catch (error) {
     console.error('Get user profile error:', error);
     res.status(500).json({ error: 'Failed to fetch user profile' });
@@ -7292,9 +7175,10 @@ app.get('/api/github/issues/:username', authenticateToken, async (req, res) => {
 // Get user notifications
 app.get('/api/notifications', authenticateToken, async (req, res) => {
   try {
+    const visibility = visibleNotificationsWhere(req.user.userId);
     const [notifications] = await db.execute(
-      'SELECT * FROM notifications WHERE user_id = ? ORDER BY created_at DESC LIMIT 50',
-      [req.user.userId]
+      `SELECT n.* FROM notifications n WHERE n.user_id = ? AND ${visibility.sql} ORDER BY n.created_at DESC LIMIT 50`,
+      [req.user.userId, ...visibility.params]
     );
     
     res.json(notifications);
@@ -7347,6 +7231,7 @@ app.get('/api/search', authenticateToken, async (req, res) => {
     const { q, type = 'all' } = req.query;
     
     const results = {};
+    const visibility = forumVisibility(req.user);
     
     // Search posts
     if (type === 'all' || type === 'posts') {
@@ -7372,6 +7257,7 @@ app.get('/api/search', authenticateToken, async (req, res) => {
             OR p.title LIKE ?
             OR p.content LIKE ?
           )
+          AND ${visibility.sql}
           ORDER BY relevance_score DESC, p.created_at DESC
           LIMIT 20`;
         postsParams = [
@@ -7389,12 +7275,13 @@ app.get('/api/search', authenticateToken, async (req, res) => {
         postsQuery = `SELECT p.*, u.name as author_name, u.github_username
                      FROM posts p
                      JOIN users u ON p.user_id = u.id
+                     WHERE ${visibility.sql}
                      ORDER BY p.created_at DESC
                      LIMIT 20`;
         postsParams = [];
       }
 
-      const [posts] = await db.execute(postsQuery, postsParams);
+      const [posts] = await db.execute(postsQuery, [...postsParams, ...visibility.params]);
       results.posts = posts;
     }
     
@@ -7421,6 +7308,7 @@ app.get('/api/search', authenticateToken, async (req, res) => {
             MATCH(c.content) AGAINST(? IN NATURAL LANGUAGE MODE)
             OR c.content LIKE ?
           )
+          AND ${visibility.sql}
           ORDER BY relevance_score DESC, c.created_at DESC
           LIMIT 20`;
         commentsParams = [
@@ -7438,12 +7326,13 @@ app.get('/api/search', authenticateToken, async (req, res) => {
                        FROM comments c
                        JOIN posts p ON c.post_id = p.id
                        JOIN users u ON c.user_id = u.id
+                       WHERE ${visibility.sql}
                        ORDER BY c.created_at DESC
                        LIMIT 20`;
         commentsParams = [];
       }
 
-      const [comments] = await db.execute(commentsQuery, commentsParams);
+      const [comments] = await db.execute(commentsQuery, [...commentsParams, ...visibility.params]);
       results.comments = comments;
     }
     
@@ -7456,7 +7345,7 @@ app.get('/api/search', authenticateToken, async (req, res) => {
         // Match on identity fields AND profile text (bio, position, department,
         // company) so a query like "WorkSafeBC" finds people who mention it in
         // their bio, not only people named that. Name/handle matches sort first.
-        usersQuery = `SELECT id, name, github_username, intranet_username, avatar_url, department, position, company, bio, role, last_login,
+        usersQuery = `SELECT id, name, github_username, intranet_username, avatar_url, department, position, company, bio, role,
                       CASE
                         WHEN role = 'pending_agreement' THEN 'pending'
                         WHEN last_login IS NULL THEN 'pending'
@@ -7464,11 +7353,11 @@ app.get('/api/search', authenticateToken, async (req, res) => {
                         ELSE 'inactive'
                       END as activity_status,
                       CASE
-                        WHEN name LIKE ? OR github_username LIKE ? OR intranet_username LIKE ? OR email LIKE ? THEN 2
+                        WHEN name LIKE ? OR github_username LIKE ? OR intranet_username LIKE ? OR company_email LIKE ? THEN 2
                         ELSE 1
                       END as relevance_score
                      FROM users
-                     WHERE (name LIKE ? OR github_username LIKE ? OR intranet_username LIKE ? OR email LIKE ?
+                     WHERE (name LIKE ? OR github_username LIKE ? OR intranet_username LIKE ? OR company_email LIKE ?
                             OR bio LIKE ? OR position LIKE ? OR department LIKE ? OR company LIKE ?)
                        AND role != 'deactivated' AND account_type = 'human'
                      ORDER BY relevance_score DESC, name ASC
@@ -7477,7 +7366,7 @@ app.get('/api/search', authenticateToken, async (req, res) => {
         usersParams = [uTerm, uTerm, uTerm, uTerm, uTerm, uTerm, uTerm, uTerm, uTerm, uTerm, uTerm, uTerm];
       } else {
         // Return all active users when no query - include last_login for activity status
-        usersQuery = `SELECT id, name, github_username, intranet_username, avatar_url, department, position, role, last_login,
+        usersQuery = `SELECT id, name, github_username, intranet_username, avatar_url, department, position, role,
                       CASE
                         WHEN role = 'pending_agreement' THEN 'pending'
                         WHEN last_login IS NULL THEN 'pending'
@@ -8003,9 +7892,10 @@ app.post('/api/wiki-links/lookup', authenticateToken, async (req, res) => {
 
     // Build a query to find posts matching any of the titles (case-insensitive)
     const placeholders = limitedTitles.map(() => 'LOWER(title) = LOWER(?)').join(' OR ');
-    const query = `SELECT id, title, slug FROM posts WHERE ${placeholders}`;
+    const visibility = forumVisibility(req.user);
+    const query = `SELECT p.id, p.title, p.slug FROM posts p WHERE (${placeholders}) AND ${visibility.sql}`;
 
-    const [posts] = await db.execute(query, limitedTitles);
+    const [posts] = await db.execute(query, [...limitedTitles, ...visibility.params]);
 
     // Build a map of title (lowercase) -> post info
     const links = {};
@@ -8350,12 +8240,7 @@ async function postGroupMessage(groupId, senderId, content, replyToId = null) {
     }
     await db.execute('INSERT INTO group_members (group_id, user_id, added_by) VALUES (?, ?, ?)', [groupId, senderId, senderId]);
   }
-  const contentHtml = markdownToHtml(content);
-  const [result] = await db.execute(
-    'INSERT INTO group_messages (group_id, sender_id, content, content_html, reply_to_id) VALUES (?, ?, ?, ?, ?)',
-    [groupId, senderId, content, contentHtml, replyToId || null]
-  );
-  const messageId = result.insertId;
+  const messageId = await insertGroupMessage(groupId, senderId, content, replyToId);
   await db.execute(
     `INSERT INTO group_message_reads (group_id, user_id, last_read_message_id, last_read_at)
      VALUES (?, ?, ?, NOW())
@@ -9053,12 +8938,13 @@ app.get('/api/v1/forum/posts', authenticateApiToken, async (req, res) => {
 
     // Build shared WHERE/JOIN fragments + params for both the data and count queries.
     let joinClause = '';
-    let whereClause = 'WHERE 1=1';
-    const filterParams = [];
+    const visibility = forumVisibility(req.user);
+    let whereClause = `WHERE ${visibility.sql}`;
+    const filterParams = [...visibility.params];
 
     if (tagSlug) {
       joinClause += ' JOIN post_tags pt ON p.id = pt.post_id JOIN tags t ON pt.tag_id = t.id AND t.slug = ?';
-      filterParams.push(tagSlug);
+      filterParams.unshift(tagSlug);
     }
     if (q) {
       whereClause += ' AND (p.title LIKE ? OR p.content LIKE ?)';
@@ -9124,6 +9010,7 @@ app.get('/api/v1/forum/posts/:id', authenticateApiToken, async (req, res) => {
     // /forum/post/<slug>, which is generateSlug(title)-<Date.now()>).
     const rawId = String(req.params.id);
     const isNumericId = /^\d+$/.test(rawId);
+    const visibility = forumVisibility(req.user);
     const lookupColumn = isNumericId ? 'p.id' : 'p.slug';
     const lookupValue = isNumericId ? parseInt(rawId) : rawId;
 
@@ -9136,9 +9023,9 @@ app.get('/api/v1/forum/posts/:id', authenticateApiToken, async (req, res) => {
       LEFT JOIN users u ON p.user_id = u.id
       LEFT JOIN likes l ON p.id = l.likeable_id AND l.likeable_type = 'post'
       LEFT JOIN comments c ON p.id = c.post_id
-      WHERE ${lookupColumn} = ?
+      WHERE ${lookupColumn} = ? AND ${visibility.sql}
       GROUP BY p.id
-    `, [lookupValue]);
+    `, [lookupValue, ...visibility.params]);
 
     if (posts.length === 0) {
       return res.status(404).json({ error: 'Post not found' });
@@ -9208,16 +9095,8 @@ app.put('/api/v1/forum/posts/:id', authenticateApiToken, [
     }
 
     // Get existing post
-    const [existingPosts] = await db.execute(
-      'SELECT * FROM posts WHERE id = ?',
-      [postId]
-    );
-
-    if (existingPosts.length === 0) {
-      return res.status(404).json({ error: 'Post not found' });
-    }
-
-    const existingPost = existingPosts[0];
+    const existingPost = await findVisibleForumPost(postId, req.user);
+    if (!existingPost) return res.status(404).json({ error: 'Post not found' });
 
     // Check permissions: user owns the post OR admin token
     const hasPermission = (req.user && req.user.userId === existingPost.user_id) || 
@@ -9347,7 +9226,7 @@ app.get('/api/v1/forum/posts/:id/revisions', authenticateApiToken, async (req, r
   try {
     const params = parseRevisionParams(req, res);
     if (!params) return;
-    const post = await loadPostForHistory(params.postId);
+    const post = await findVisibleForumPost(params.postId, req.user);
     if (!post) return res.status(404).json({ error: 'Post not found' });
     if (!(await canReadPostHistoryViaApi(post, req))) {
       return res.status(403).json({ error: API_HISTORY_FORBIDDEN });
@@ -9364,7 +9243,7 @@ app.get('/api/v1/forum/posts/:id/revisions/:n', authenticateApiToken, async (req
   try {
     const params = parseRevisionParams(req, res);
     if (!params) return;
-    const post = await loadPostForHistory(params.postId);
+    const post = await findVisibleForumPost(params.postId, req.user);
     if (!post) return res.status(404).json({ error: 'Post not found' });
     if (!(await canReadPostHistoryViaApi(post, req))) {
       return res.status(403).json({ error: API_HISTORY_FORBIDDEN });
@@ -9400,10 +9279,16 @@ app.get('/api/v1/auth/verify', authenticateApiToken, async (req, res) => {
   });
 });
 
-// Member directory — name + contact details (email, phone) for active members.
-// Available to any valid API token. Paginated and capped to keep responses small.
-const MEMBER_DIRECTORY_FIELDS =
-  'id, name, email, telephone, intranet_username, department, position, company';
+// Search and return the same contact projection for the acting viewer.
+const MEMBER_DIRECTORY_QUERY = `SELECT id, name,
+  CASE WHEN id = ? OR ? = 'admin' THEN email ELSE company_email END AS email,
+  CASE WHEN id = ? OR ? = 'admin' THEN telephone END AS telephone,
+  intranet_username, department, position, company
+  FROM users WHERE role IN ('user', 'admin', 'moderator')`;
+
+function directoryViewerParams(viewer) {
+  return [viewer?.userId ?? null, viewer?.role ?? null, viewer?.userId ?? null, viewer?.role ?? null];
+}
 
 app.get('/api/v1/members', authenticateApiToken, async (req, res) => {
   try {
@@ -9412,21 +9297,21 @@ app.get('/api/v1/members', authenticateApiToken, async (req, res) => {
     const limit = Math.min(50, Math.max(1, parseInt(req.query.limit) || 25));
     const offset = (page - 1) * limit;
 
-    let whereClause = "WHERE role IN ('user', 'admin', 'moderator')";
-    const filterParams = [];
+    let whereClause = '';
+    const filterParams = directoryViewerParams(req.user);
     if (q) {
-      whereClause += ' AND (name LIKE ? OR email LIKE ?)';
+      whereClause = 'WHERE name LIKE ? OR email LIKE ?';
       filterParams.push(`%${q}%`, `%${q}%`);
     }
 
     const [countRows] = await db.execute(
-      `SELECT COUNT(*) AS total FROM users ${whereClause}`,
+      `SELECT COUNT(*) AS total FROM (${MEMBER_DIRECTORY_QUERY}) AS members ${whereClause}`,
       filterParams
     );
     const total = countRows[0].total;
 
     const [members] = await db.execute(
-      `SELECT ${MEMBER_DIRECTORY_FIELDS} FROM users ${whereClause}
+      `SELECT * FROM (${MEMBER_DIRECTORY_QUERY}) AS members ${whereClause}
        ORDER BY name ASC LIMIT ${limit} OFFSET ${offset}`,
       filterParams
     );
@@ -9456,9 +9341,8 @@ app.get('/api/v1/members/:id', authenticateApiToken, async (req, res) => {
     }
 
     const [members] = await db.execute(
-      `SELECT ${MEMBER_DIRECTORY_FIELDS} FROM users
-       WHERE id = ? AND role IN ('user', 'admin', 'moderator') LIMIT 1`,
-      [memberId]
+      `SELECT * FROM (${MEMBER_DIRECTORY_QUERY}) AS members WHERE id = ? LIMIT 1`,
+      [...directoryViewerParams(req.user), memberId]
     );
 
     if (members.length === 0) {
@@ -9924,9 +9808,10 @@ app.get('/api/v1/group-chat/:group/messages', authenticateApiToken, async (req, 
     if (!group) return;
     const limit = Math.min(Math.max(parseInt(req.query.limit) || 20, 1), 50);
     const [rows] = await db.execute(
-      `SELECT gm.id, gm.sender_id, u.name AS sender_name, gm.content, gm.reply_to_id, gm.is_edited, gm.created_at
+      `SELECT gm.id, gm.sender_id, u.name AS sender_name, gm.content, rm.id AS reply_to_id, gm.is_edited, gm.created_at
        FROM group_messages gm
        JOIN users u ON u.id = gm.sender_id
+       LEFT JOIN group_messages rm ON rm.id = gm.reply_to_id AND rm.group_id = gm.group_id
        WHERE gm.group_id = ? AND gm.is_deleted = 0
        ORDER BY gm.created_at DESC, gm.id DESC
        LIMIT ${limit}`,
@@ -9955,7 +9840,7 @@ app.get('/api/v1/group-chat/:group/messages', authenticateApiToken, async (req, 
 // Post a message to a channel as the acting user / token owner.
 app.post('/api/v1/group-chat/:group/messages', authenticateApiToken, [
   body('content').isString().trim().isLength({ min: 1, max: 2000 }).withMessage('content must be 1–2000 characters'),
-  body('reply_to_id').optional({ nullable: true }).isInt().withMessage('reply_to_id must be a message id')
+  validateGroupReplyId()
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -9972,19 +9857,8 @@ app.post('/api/v1/group-chat/:group/messages', authenticateApiToken, [
       console.log(`API group-chat: added user ${senderId} to public group ${group.name} (${group.id}) on first post via ${req.apiToken.name}`);
     }
 
-    const replyToId = req.body.reply_to_id ? parseInt(req.body.reply_to_id) : null;
-    if (replyToId) {
-      const [parent] = await db.execute('SELECT id FROM group_messages WHERE id = ? AND group_id = ? AND is_deleted = 0', [replyToId, group.id]);
-      if (parent.length === 0) return res.status(404).json({ error: 'reply_to_id is not a message in this group' });
-    }
-
-    const content = req.body.content;
-    const contentHtml = markdownToHtml(content);
-    const [result] = await db.execute(
-      'INSERT INTO group_messages (group_id, sender_id, content, content_html, reply_to_id) VALUES (?, ?, ?, ?, ?)',
-      [group.id, senderId, content, contentHtml, replyToId]
-    );
-    const messageId = result.insertId;
+    const { content, reply_to_id: replyToId = null } = req.body;
+    const messageId = await insertGroupMessage(group.id, senderId, content, replyToId);
 
     await db.execute(
       `INSERT INTO group_message_reads (group_id, user_id, last_read_message_id, last_read_at)
@@ -10433,6 +10307,7 @@ app.get('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
       return res.status(400).json({ error: 'Invalid comment ID' });
     }
 
+    const visibility = forumVisibility(req.user);
     const [comments] = await db.execute(`
       SELECT c.*, u.name, u.intranet_username, u.github_username,
              p.title as post_title, p.slug as post_slug,
@@ -10440,11 +10315,11 @@ app.get('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
              COALESCE(SUM(CASE WHEN l.value = -1 THEN 1 ELSE 0 END), 0) as downvotes
       FROM comments c 
       LEFT JOIN users u ON c.user_id = u.id
-      LEFT JOIN posts p ON c.post_id = p.id
+      JOIN posts p ON c.post_id = p.id
       LEFT JOIN likes l ON c.id = l.likeable_id AND l.likeable_type = 'comment'
-      WHERE c.id = ?
+      WHERE c.id = ? AND ${visibility.sql}
       GROUP BY c.id
-    `, [commentId]);
+    `, [commentId, ...visibility.params]);
 
     if (comments.length === 0) {
       return res.status(404).json({ error: 'Comment not found' });
@@ -10459,7 +10334,7 @@ app.get('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
         content: comment.content,
         content_html: comment.content_html,
         post_id: comment.post_id,
-        parent_comment_id: comment.parent_comment_id,
+        parent_comment_id: comment.parent_id,
         author: {
           username: comment.intranet_username,
           display_name: comment.name,
@@ -10508,16 +10383,8 @@ app.put('/api/v1/comments/:id', authenticateApiToken, [
     }
 
     // Get existing comment
-    const [existingComments] = await db.execute(
-      'SELECT * FROM comments WHERE id = ?',
-      [commentId]
-    );
-
-    if (existingComments.length === 0) {
-      return res.status(404).json({ error: 'Comment not found' });
-    }
-
-    const existingComment = existingComments[0];
+    const existingComment = await findVisibleComment(commentId, req.user);
+    if (!existingComment) return res.status(404).json({ error: 'Comment not found' });
 
     // Check permissions: user owns the comment OR admin token
     const hasPermission = (req.user && req.user.userId === existingComment.user_id) || 
@@ -10568,16 +10435,8 @@ app.delete('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
     }
 
     // Get existing comment
-    const [existingComments] = await db.execute(
-      'SELECT * FROM comments WHERE id = ?',
-      [commentId]
-    );
-
-    if (existingComments.length === 0) {
-      return res.status(404).json({ error: 'Comment not found' });
-    }
-
-    const existingComment = existingComments[0];
+    const existingComment = await findVisibleComment(commentId, req.user);
+    if (!existingComment) return res.status(404).json({ error: 'Comment not found' });
 
     // Check permissions: user owns the comment OR admin token
     const hasPermission = (req.user && req.user.userId === existingComment.user_id) || 
@@ -10589,8 +10448,8 @@ app.delete('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
 
     // Check for child comments
     const [childComments] = await db.execute(
-      'SELECT id FROM comments WHERE parent_comment_id = ?',
-      [commentId]
+      'SELECT id FROM comments WHERE parent_id = ? AND post_id = ?',
+      [commentId, existingComment.post_id]
     );
 
     if (childComments.length > 0) {
@@ -10637,8 +10496,8 @@ app.get('/api/v1/forum/posts/:postId/comments', authenticateApiToken, async (req
     }
 
     // Verify post exists
-    const [posts] = await db.execute('SELECT id, title FROM posts WHERE id = ?', [postId]);
-    if (posts.length === 0) {
+    const post = await findVisibleForumPost(postId, req.user);
+    if (!post) {
       return res.status(404).json({ error: 'Post not found' });
     }
 
@@ -10658,7 +10517,7 @@ app.get('/api/v1/forum/posts/:postId/comments', authenticateApiToken, async (req
       success: true,
       data: {
         post_id: postId,
-        post_title: posts[0].title,
+        post_title: post.title,
         comment_count: comments.length,
         comments: comments.map(comment => ({
           id: comment.id,
@@ -11709,10 +11568,11 @@ app.get('/api/user/api-token', authenticateToken, async (req, res) => {
 app.get('/api/users', authenticateToken, async (req, res) => {
   try {
     const [users] = await db.execute(
-      `SELECT id, email, name, github_username, intranet_username, avatar_url, role
+      `SELECT id, CASE WHEN id = ? OR ? = 'admin' THEN email ELSE company_email END AS email, name, github_username, intranet_username, avatar_url, role
        FROM users
        WHERE role IN ('user', 'admin', 'moderator')
-       ORDER BY name ASC`
+       ORDER BY name ASC`,
+      [req.user.userId, req.user.role]
     );
 
     res.json(users);
@@ -13281,40 +13141,7 @@ app.get('/force-agreement', (req, res) => {
 
 // ===================== STATIC FILES =====================
 
-// Redirect post ID URLs to slug URLs (for short URLs and notifications)
-app.get('/forum/post/:id(\\d+)', async (req, res) => {
-  try {
-    const { id } = req.params;
-    
-    // Get post slug by ID
-    const [posts] = await db.execute(
-      'SELECT slug FROM posts WHERE id = ?',
-      [id]
-    );
-    
-    if (posts.length === 0) {
-      return res.status(404).send(`
-        <!DOCTYPE html>
-        <html>
-          <head><title>Post Not Found</title></head>
-          <body>
-            <h1>Post Not Found</h1>
-            <p>The post with ID ${id} could not be found.</p>
-            <a href="/forum">← Back to Forum</a>
-          </body>
-        </html>
-      `);
-    }
-    
-    // Redirect to the proper slug URL
-    const fullSlugUrl = `/forum/post/${posts[0].slug}`;
-    res.redirect(301, fullSlugUrl);
-    
-  } catch (error) {
-    console.error('Post redirect error:', error);
-    res.status(500).send('Server error during redirect');
-  }
-});
+// Numeric forum links are resolved by PostPage through the authenticated post-by-ID API.
 
 // ===================== TASK MANAGER ENDPOINTS =====================
 

@@ -1,11 +1,13 @@
 /**
  * Shared post-visibility predicate.
  *
- * The intranet's post permission model (see GET /api/posts in server.js):
+ * The intranet's base post permission model:
  *   - visibility = 'all_members' (or NULL)  → everyone
  *   - author (p.user_id = viewer)           → always
  *   - visibility = 'specific_members'       → only users granted in post_visibility
- *   - visibility = 'author_only'            → author only
+ *   - visibility = 'author_only'            → author and assigned co-editors
+ *
+ * Assigned co-editors can always read the posts they may edit.
  *
  * Every consumer (forum list, radio feed, mobile home, workers) must use this
  * so the rule can never drift between features. Admins get NO special read
@@ -24,9 +26,11 @@ function visiblePostsWhere(alias = 'p', userId) {
     ${alias}.user_id = ? OR
     (${alias}.visibility = 'specific_members' AND ${alias}.id IN (
       SELECT pv.post_id FROM post_visibility pv WHERE pv.user_id = ?
-    ))
+    )) OR EXISTS (
+      SELECT 1 FROM post_editors pe WHERE pe.post_id = ${alias}.id AND pe.user_id = ?
+    )
   )`;
-  return { sql, params: [userId, userId] };
+  return { sql, params: [userId, userId, userId] };
 }
 
 /**
@@ -39,14 +43,11 @@ async function canUserViewPost(db, post, userId) {
   if (!post) return false;
   if (!post.visibility || post.visibility === 'all_members') return true;
   if (post.user_id === userId) return true;
-  if (post.visibility === 'specific_members') {
-    const [rows] = await db.execute(
-      'SELECT 1 FROM post_visibility WHERE post_id = ? AND user_id = ? LIMIT 1',
-      [post.id, userId]
-    );
-    return rows.length > 0;
-  }
-  return false; // author_only and unknown values
+  const visibility = visiblePostsWhere('p', userId);
+  const [rows] = await db.execute(
+    `SELECT 1 FROM posts p WHERE p.id = ? AND ${visibility.sql}`, [post.id, ...visibility.params]
+  );
+  return rows.length > 0;
 }
 
 module.exports = { visiblePostsWhere, canUserViewPost };

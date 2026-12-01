@@ -263,6 +263,11 @@ Query params: `q` (search name + email), `page` (default 1), `limit` (default 25
 ```
 
 Only active members are returned (roles `user`, `admin`, `moderator`).
+For colleagues, `email` is the work address (or null) and `telephone` is null.
+The acting member can see their own contact details, and an acting administrator
+can see these fields for other members. Directory search matches the address
+available to that viewer. Integrations mapping other callers by email should use
+their work address.
 
 ### Get one member
 

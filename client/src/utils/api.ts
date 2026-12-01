@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useAuthStore } from '../stores/authStore';
 import type {
+  MemberProfile,
   MentionCandidate,
   SummonedAgent, 
   AuthResponse, 
@@ -282,7 +283,7 @@ export const emailRequestsApi = {
 
 // Users API
 export const usersApi = {
-  getUser: async (username: string): Promise<User> => {
+  getUser: async (username: string): Promise<MemberProfile> => {
     const response = await api.get(`/users/${username}`);
     return response.data;
   },
