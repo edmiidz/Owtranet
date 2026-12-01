@@ -118,7 +118,8 @@ files remain in place. Disabling their direct IMAP/SMTP sign-in requires
 separate host administration. A retained database row keeps old Linux mailbox
 records from being rediscovered. If removal reports an error, retry it before
 deleting the member. An incomplete setup can be retired by its requested
-address through the same address-based admin endpoint.
+address through the same address-based admin endpoint. Once retirement begins,
+the database blocks setup and repair even if the first host operation fails.
 
 The app flags group alias updates that need synchronization. The standalone
 reconciler reads current group members under the host lock, uses a member's
@@ -240,12 +241,12 @@ administrator to inspect the mail-server logs, or ask the recipient to confirm
 delivery before composing a new copy. The queue keeps these rows visible for
 follow-up and excludes them from automatic retries and **Send now**.
 
-When upgrading, stop the old app and scheduler, apply
-`server/migrations/add_scheduled_email_delivery_unknown.sql` followed by
-`server/migrations/bind_scheduled_mail_connections.sql`, then start the
-updated app and scheduler. The migration flags older in-flight and attempted
-queued or failed messages for verification. The old queue did not record enough
-information to determine whether those attempts reached SMTP.
+Stop the app and scheduler before upgrading. In `server/migrations/`, apply
+`add_scheduled_email_delivery_unknown.sql`, `bind_scheduled_mail_connections.sql`
+and `add_mailbox_provisioning.sql` before starting either process. Upgrades from
+a version that predates delivery confirmation flag older in-flight and attempted
+queued or failed messages for verification. Those versions could lose track of
+whether SMTP accepted the message.
 
 A queued message belongs to its original author and self-hosted mailbox
 connection. Relinking or deleting the mailbox, disabling it, removing its

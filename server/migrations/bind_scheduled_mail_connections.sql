@@ -48,6 +48,15 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
+-- The schema checker can recommend this migration for both missing ENUM values
+-- when upgrading directly from v1.0. Park attempts made before #19 while the
+-- old enum still identifies them. This survives interruption before or after ALTER.
+UPDATE scheduled_emails SET status = 'sending'
+  WHERE status IN ('scheduled','failed') AND attempts > 0
+    AND NOT EXISTS (SELECT 1 FROM information_schema.COLUMNS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'scheduled_emails'
+        AND COLUMN_NAME = 'status' AND COLUMN_TYPE LIKE '%delivery_unknown%');
+
 ALTER TABLE scheduled_emails MODIFY COLUMN status
   ENUM('scheduled','sending','sent','failed','cancelled','delivery_unknown','connection_changed')
   NOT NULL DEFAULT 'scheduled';

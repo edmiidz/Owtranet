@@ -35,6 +35,22 @@ echo
 echo "== 2. Upgrade from $BASE_REF"
 fresh_db owt_test_upgrade
 git show "$BASE_REF:db/schema.sql" | "${M[@]}" owt_test_upgrade
+# Exercise the migration order actually printed by the schema checker. Before
+# delivery_unknown existed, even a queued or failed row may already have been sent.
+queue_enum=$("${M[@]}" -Ns owt_test_upgrade -e "SELECT COLUMN_TYPE FROM information_schema.COLUMNS
+  WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME='scheduled_emails' AND COLUMN_NAME='status'")
+if [[ -n "$queue_enum" && "$queue_enum" != *connection_changed* ]]; then
+  "${M[@]}" owt_test_upgrade <<'SQL'
+INSERT INTO users (email,password,name,role) VALUES ('upgrade@example.invalid','','Upgrade fixture','user');
+SET @owner=LAST_INSERT_ID();
+INSERT INTO scheduled_emails (user_id,email_account_id,to_addr,subject,scheduled_at,status,attempts) VALUES
+  (@owner,1,'recipient@example.invalid','1 queued',UTC_TIMESTAMP(),'scheduled',0),
+  (@owner,1,'recipient@example.invalid','2 attempted',UTC_TIMESTAMP(),'scheduled',1),
+  (@owner,1,'recipient@example.invalid','3 failed',UTC_TIMESTAMP(),'failed',1),
+  (@owner,1,'recipient@example.invalid','4 in flight',UTC_TIMESTAMP(),'sending',1),
+  (@owner,1,'recipient@example.invalid','5 sent',UTC_TIMESTAMP(),'sent',1);
+SQL
+fi
 set +e
 OUT=$(DB_NAME=owt_test_upgrade node scripts/check-schema.js 2>&1); CODE=$?
 set -e
@@ -52,6 +68,15 @@ for f in $MIGRATIONS; do
   done
 done
 DB_NAME=owt_test_upgrade node scripts/check-schema.js
+if [[ -n "$queue_enum" && "$queue_enum" != *connection_changed* ]]; then
+  attempted=delivery_unknown
+  [[ "$queue_enum" != *delivery_unknown* ]] || attempted=connection_changed
+  statuses=$("${M[@]}" -Ns owt_test_upgrade -e "SELECT GROUP_CONCAT(status ORDER BY subject)
+    FROM scheduled_emails WHERE user_id=(SELECT id FROM users WHERE email='upgrade@example.invalid')")
+  expected="connection_changed,$attempted,$attempted,delivery_unknown,sent"
+  [[ "$statuses" == "$expected" ]] || { echo "Unexpected upgraded queue: $statuses (expected $expected)"; exit 1; }
+  echo "Verified pending, attempted, in-flight and sent mail after migration replay"
+fi
 
 echo
 echo "== 3. Email notification rules on the upgraded database"

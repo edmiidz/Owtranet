@@ -1837,14 +1837,16 @@ const AdminPage: React.FC = () => {
                                       setSuccess('');
                                       
                                       // Use different endpoint based on whether account is linked or orphaned
-                                      const isOrphaned = !account.linked_user_id || account.linked_user_name === '[Orphaned]';
+                                      const isOrphaned = account.linked_user_id == null;
                                       const endpoint = isOrphaned 
                                         ? '/api/admin/company-email/delete-orphaned'
                                         : '/api/admin/company-email/delete';
                                       
-                                      const body = isOrphaned 
-                                        ? { email_address: account.email_address }
-                                        : { user_id: account.linked_user_id };
+                                      const body = {
+                                        email_address: account.email_address,
+                                        account_id: account.id,
+                                        ...(isOrphaned ? {} : { user_id: account.linked_user_id }),
+                                      };
                                       
                                       const response = await fetch(endpoint, {
                                         method: 'DELETE',

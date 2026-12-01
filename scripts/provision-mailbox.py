@@ -330,7 +330,7 @@ def sync_aliases(database, *, domain, state_dir, maps, aliases, command=run, **_
         desired = {}
         for line in rows.splitlines():
             address, _, recipient = line.partition('\t')
-            values = desired.setdefault(address, [])
+            values = desired.setdefault(address.lower(), [])
             if recipient:
                 values.append(recipient)
         text = regular(aliases)

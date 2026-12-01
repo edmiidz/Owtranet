@@ -2961,7 +2961,8 @@ app.post('/api/admin/email/link-account', authenticateToken, requireAdmin, [
     if (!account || !owner) throw new mailboxSetup.SetupError(404, 'Mailbox or member not found.');
     const [[reservation]] = await cx.execute('SELECT request_id FROM mailbox_provisioning WHERE address=? OR user_id=?', [account.email_address, userId]);
     const [[other]] = await cx.execute('SELECT id FROM server_email_accounts WHERE linked_user_id=? AND id<>? LIMIT 1', [userId, accountId]);
-    if (account.routing_state !== 'normal' || account.service_auth_owner_id || reservation || other ||
+    const taken = await mailboxSetup.addressBelongsToAnotherMember(cx, account.email_address, userId);
+    if (account.routing_state !== 'normal' || account.service_auth_owner_id || reservation || other || taken ||
         (account.linked_user_id && account.linked_user_id !== userId) ||
         account.server_status !== 'active' || !isActiveMember(owner) || !isSelfHostedProvider(owner.email_provider) ||
         (owner.company_email && owner.company_email !== account.email_address)) {
@@ -10210,7 +10211,8 @@ app.delete('/api/admin/company-email/delete', authenticateToken, requireAdmin, a
   const userId = Number(req.body.user_id);
   if (!Number.isSafeInteger(userId) || userId < 1) return res.status(400).json({ error: 'Invalid member ID.' });
   try {
-    res.json(await mailboxSetup.retire(db, { userId, settings: mailboxRoutingSettings() }));
+    res.json(await mailboxSetup.retire(db, { userId, address: req.body.email_address,
+      accountId: req.body.account_id, settings: mailboxRoutingSettings() }));
   } catch (error) {
     mailboxRoutingError(res, error, 'Could not retire the mailbox. Retry to complete removal.');
   }
@@ -10218,7 +10220,8 @@ app.delete('/api/admin/company-email/delete', authenticateToken, requireAdmin, a
 
 app.delete('/api/admin/company-email/delete-orphaned', authenticateToken, requireAdmin, async (req, res) => {
   try {
-    res.json(await mailboxSetup.retire(db, { address: req.body.email_address, settings: mailboxRoutingSettings() }));
+    res.json(await mailboxSetup.retire(db, { address: req.body.email_address,
+      accountId: req.body.account_id, settings: mailboxRoutingSettings() }));
   } catch (error) {
     mailboxRoutingError(res, error, 'Could not retire the mailbox. Retry to complete removal.');
   }

@@ -87,6 +87,12 @@ async function loadRequest(cx, id) {
   return request;
 }
 
+async function addressBelongsToAnotherMember(cx, address, userId) {
+  const [[member]] = await cx.execute(`SELECT id FROM users
+    WHERE (company_email=? OR email=?) AND id<>? LIMIT 1 FOR UPDATE`, [address, address, userId]);
+  return Boolean(member);
+}
+
 async function checkIdentity(cx, request, settings) {
   const address = mailboxAddress(request.requested_email, settings.domain);
   if (!address || settings.reserved.includes(address)) throw new SetupError(409, 'The requested address is invalid or reserved.');
@@ -97,12 +103,12 @@ async function checkIdentity(cx, request, settings) {
   if (request.company_email && request.company_email.toLowerCase() !== address) {
     throw new SetupError(409, 'The owner already has a different company address.');
   }
-  const [users] = await cx.execute('SELECT id FROM users WHERE company_email = ? AND id <> ? FOR UPDATE', [address, request.user_id]);
+  const taken = await addressBelongsToAnotherMember(cx, address, request.user_id);
   const [aliases] = await cx.execute('SELECT id FROM `groups` WHERE email_alias = ? FOR UPDATE', [address]);
   const [accounts] = await cx.execute(`SELECT id,email_address,server_username,linked_user_id,server_status,routing_state,service_auth_owner_id,connection_readiness
     FROM server_email_accounts WHERE email_address = ? OR server_username = ? OR linked_user_id = ? FOR UPDATE`,
     [address,address,request.user_id]);
-  if (users.length || aliases.length || accounts.length > 1) throw new SetupError(409, 'Conflicting address, group alias or mailbox owner. Review the existing records.');
+  if (taken || aliases.length || accounts.length > 1) throw new SetupError(409, 'Conflicting address, group alias or mailbox owner. Review the existing records.');
   const account = accounts[0];
   if (account && (account.email_address !== address || account.server_username !== address ||
       account.linked_user_id !== request.user_id || account.routing_state !== 'normal' || account.server_status !== 'active')) {
@@ -289,6 +295,10 @@ async function repair(db, address, { settings, host = module.exports.hostRouting
     if (!account || account.routing_state !== 'normal' || (journal && journal.state !== 'ready')) {
       throw new SetupError(409, 'Use the email request to retry setup, or retry mailbox removal.');
     }
+    if (journal && (journal.account_id !== account.id || journal.user_id !== account.linked_user_id ||
+        journal.user_id !== account.service_auth_owner_id)) {
+      throw new SetupError(409, 'Mailbox ownership changed after setup. Review the current account before repairing its route.');
+    }
     // A legacy account with no ownership journal cannot adopt a marked host mailbox.
     await host({ operation: 'repair', address, target, owner_key: journal?.owner_key });
     await login(target, address);
@@ -298,51 +308,69 @@ async function repair(db, address, { settings, host = module.exports.hostRouting
   }));
 }
 
-async function retire(db, { address, userId, settings, host = module.exports.hostRouting }) {
+async function retire(db, { address, userId, accountId, settings, host = module.exports.hostRouting }) {
+  if (accountId !== undefined && (!Number.isSafeInteger(accountId) || accountId < 1)) {
+    throw new SetupError(400, 'Invalid mailbox account ID.');
+  }
   return withRoutingLock(db, async cx => {
     const start = await transaction(cx, async () => {
       if (userId !== undefined) {
         const [[owner]] = await cx.execute('SELECT company_email FROM users WHERE id=? FOR UPDATE', [userId]);
         if (!owner) throw new SetupError(404, 'User not found.');
         const [[request]] = await cx.execute('SELECT address FROM mailbox_provisioning WHERE user_id=? FOR UPDATE', [userId]);
-        address = owner.company_email || request?.address;
+        const current = owner.company_email || request?.address;
+        if (address !== undefined && mailboxAddress(address, settings.domain) !== mailboxAddress(current, settings.domain)) {
+          throw new SetupError(409, 'The member’s mailbox changed. Refresh the list before retiring it.');
+        }
+        address = current;
       }
       address = mailboxAddress(address, settings.domain);
       if (!address) throw new SetupError(400, 'No valid company mailbox address was supplied.');
       if (settings.reserved.includes(address)) throw new SetupError(409, 'Manage this system mailbox on the mail host.');
       const record = await routingRecord(cx, address);
-      if (userId !== undefined && (record.account?.linked_user_id || record.journal?.user_id) !== userId) {
+      const linkedOwner = record.account?.linked_user_id || record.journal?.user_id;
+      if (accountId !== undefined && (record.account?.id !== accountId || (userId === undefined && linkedOwner))) {
+        throw new SetupError(409, 'The mailbox or its owner changed. Refresh the list before retiring it.');
+      }
+      if (userId !== undefined && linkedOwner !== userId) {
         throw new SetupError(409, 'The mailbox does not belong to this member.');
       }
-      if (record.account && record.account.routing_state !== 'retired') await cx.execute(`UPDATE server_email_accounts
-        SET routing_state='retiring', server_status='inactive', service_auth_enabled=0 WHERE id=?`, [record.account.id]);
+      if (!record.account) {
+        // Setup can stop after reserving a host mailbox but before activating its account.
+        // Persist retirement before the first host call so approval cannot resume after a restart.
+        const [created] = await cx.execute(`INSERT INTO server_email_accounts
+          (email_address, server_username, linked_user_id, server_status, routing_state)
+          VALUES (?, ?, ?, 'inactive', 'retiring')`, [address, record.target, record.journal.user_id]);
+        await cx.execute('UPDATE mailbox_provisioning SET account_id=? WHERE request_id=?',
+          [created.insertId, record.journal.request_id]);
+        return routingRecord(cx, address);
+      }
+      if (record.account.routing_state !== 'retired') {
+        await cx.execute(`UPDATE server_email_accounts SET routing_state='retiring',
+          server_status='inactive', service_auth_enabled=0 WHERE id=?`, [record.account.id]);
+      }
       return record;
     });
-    if (start.account?.routing_state === 'retired') {
+    if (start.account.routing_state === 'retired') {
       return { message: 'Mailbox was already retired.', deleted_email: address };
     }
-    const ownerId = start.account?.linked_user_id || start.journal?.user_id;
+    const ownerId = start.account.linked_user_id || start.journal?.user_id;
     await syncMemberAliases(cx, ownerId, host);
     await host({ operation: 'delete', address, target: start.target, owner_key: start.journal?.owner_key });
     await transaction(cx, async () => {
       const current = await routingRecord(cx, address);
-      if (current.account?.id !== start.account?.id || current.journal?.owner_key !== start.journal?.owner_key) {
+      if (current.account?.id !== start.account.id || current.journal?.owner_key !== start.journal?.owner_key) {
         throw new SetupError(409, 'Mailbox ownership changed during retirement.');
       }
       await cx.execute(`UPDATE users SET company_email=NULL, company_email_created_at=NULL,
         company_email_last_reset=NULL, email_server_status='inactive' WHERE company_email=?
-        AND id IN (?,?)`, [address, start.account?.linked_user_id || 0, start.journal?.user_id || 0]);
+        AND id IN (?,?)`, [address, start.account.linked_user_id || 0, start.journal?.user_id || 0]);
       if (start.journal) {
         await cx.execute("UPDATE email_requests SET status='rejected', rejection_reason='Mailbox retired' WHERE id=?", [start.journal.request_id]);
         await cx.execute('DELETE FROM mailbox_provisioning WHERE request_id=?', [start.journal.request_id]);
       }
-      if (start.account) {
-        await cx.execute(`UPDATE server_email_accounts SET routing_state='retired', linked_user_id=NULL,
-          email_password_encrypted=NULL, service_auth_enabled=0 WHERE id=?`, [start.account.id]);
-      } else {
-        await cx.execute(`INSERT INTO server_email_accounts (email_address,server_username,server_status,routing_state)
-          VALUES (?,?,'inactive','retired')`, [address,start.target]);
-      }
+      await cx.execute(`UPDATE server_email_accounts SET routing_state='retired', linked_user_id=NULL,
+        email_password_encrypted=NULL, service_auth_enabled=0 WHERE id=?`, [start.account.id]);
       if (ownerId) await cx.execute(`INSERT INTO notifications(user_id,type,title,message,data)
         VALUES (?,'email_created','Company mailbox retired',?,?)`,
         [ownerId, `Routing and Owtranet access were removed for ${address}.`, JSON.stringify({ address })]);
@@ -351,4 +379,4 @@ async function retire(db, { address, userId, settings, host = module.exports.hos
   });
 }
 
-module.exports = { isActiveMember, decide, verifyLogin, mailboxAddress, withRoutingLock, hostRouting, syncGroupAlias, syncMemberAliases, repair, retire, SetupError };
+module.exports = { isActiveMember, addressBelongsToAnotherMember, decide, verifyLogin, mailboxAddress, withRoutingLock, hostRouting, syncGroupAlias, syncMemberAliases, repair, retire, SetupError };

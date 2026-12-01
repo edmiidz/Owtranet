@@ -41,7 +41,7 @@ class MailboxTests(unittest.TestCase):
         if args == ['/usr/bin/systemctl', 'reload', 'postfix']:
             return ''
         if args[0].endswith('/mysql'):
-            return 'synced@example.invalid\tfrom-sync@example.invalid'
+            return 'Synced@example.invalid\tfrom-sync@example.invalid'
         raise AssertionError(args)
 
     def lookup(self, path, address):
