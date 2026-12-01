@@ -28,6 +28,7 @@ const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUser
 const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
 const { canUserViewPost } = require('./server/lib/postVisibility');
 const postRevisions = require('./server/lib/postRevisions'); // post version history
+const { syncLegacyMailboxPassword, syncNextcloudPassword } = require('./server/lib/credentialSync');
 require('dotenv').config();
 
 if (!process.env.JWT_SECRET) {
@@ -1475,8 +1476,7 @@ app.post('/api/auth/reset-password', [
       try {
         console.log(`Syncing password for company email: ${userAccount[0].company_email}`);
 
-        // Update password on mail server via SSH
-        await execAsync(`echo '${userAccount[0].server_username}:${password}' | sudo chpasswd`);
+        await syncLegacyMailboxPassword(userAccount[0].server_username, password);
 
         // Encrypt and store the new password (using same method as webmail)
         const encryptedPassword = emailCrypto.encryptPassword(password);
@@ -1502,9 +1502,7 @@ app.post('/api/auth/reset-password', [
         const nextcloudUsername = userAccount[0].company_email.split('@')[0];
         console.log(`Syncing password for Nextcloud user: ${nextcloudUsername}`);
 
-        // Update Nextcloud password using occ command
-        // Use OC_PASS environment variable with sudo
-        await execAsync(`sudo OC_PASS='${password.replace(/'/g, "'\\''")}' -u www-data php /var/www/nextcloud/occ user:resetpassword --password-from-env "${nextcloudUsername}"`);
+        await syncNextcloudPassword(nextcloudUsername, password);
 
         calendarPasswordSynced = true;
         console.log(`✅ Password synced for Nextcloud user: ${nextcloudUsername}`);
@@ -6948,8 +6946,7 @@ app.put('/api/users/:userId/password', authenticateToken, [
       try {
         console.log(`Syncing password for company email: ${userAccount[0].company_email}`);
 
-        // Update password on mail server via SSH
-        await execAsync(`echo '${userAccount[0].server_username}:${newPassword}' | sudo chpasswd`);
+        await syncLegacyMailboxPassword(userAccount[0].server_username, newPassword);
 
         // Encrypt and store the new password (using same method as webmail)
         const encryptedPassword = emailCrypto.encryptPassword(newPassword);
@@ -6975,9 +6972,7 @@ app.put('/api/users/:userId/password', authenticateToken, [
         const nextcloudUsername = userAccount[0].company_email.split('@')[0];
         console.log(`Syncing password for Nextcloud user: ${nextcloudUsername}`);
 
-        // Update Nextcloud password using occ command
-        // Use OC_PASS environment variable with sudo
-        await execAsync(`sudo OC_PASS='${newPassword.replace(/'/g, "'\\''")}' -u www-data php /var/www/nextcloud/occ user:resetpassword --password-from-env "${nextcloudUsername}"`);
+        await syncNextcloudPassword(nextcloudUsername, newPassword);
 
         calendarPasswordSynced = true;
         console.log(`✅ Password synced for Nextcloud user: ${nextcloudUsername}`);
