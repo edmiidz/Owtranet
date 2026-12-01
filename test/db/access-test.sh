@@ -83,7 +83,7 @@ expect() { # expect <label> <status> <path> [token]
 echo "== Member profiles"
 expect "profile, signed out"            401 /api/users/author
 expect "profile by id, signed out"      401 /api/users/id:11
-expect "profile, invalid token"         403 /api/users/author not-a-token
+expect "profile, invalid token"         401 /api/users/author not-a-token
 expect "profile, signed in"             200 /api/users/author "$OTHER"
 expect "profile by id, signed in"       200 /api/users/id:11 "$OTHER"
 expect "member search, signed in"       200 "/api/users/search?q=Auth" "$OTHER"
