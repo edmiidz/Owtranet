@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { Link, useSearchParams, useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
+import { useEmailLinkToken } from '../utils/useEmailLinkToken';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { ArrowLeft, Lock, CheckCircle } from 'lucide-react';
@@ -16,15 +17,13 @@ const resetPasswordSchema = z.object({
 type ResetPasswordFormData = z.infer<typeof resetPasswordSchema>;
 
 const ResetPasswordPage: React.FC = () => {
-  const [searchParams] = useSearchParams();
+  const token = useEmailLinkToken();
   const navigate = useNavigate();
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
   const [validatingToken, setValidatingToken] = useState(true);
   const [tokenValid, setTokenValid] = useState(false);
-  
-  const token = searchParams.get('token');
 
   const {
     register,
@@ -35,17 +34,22 @@ const ResetPasswordPage: React.FC = () => {
   });
 
   useEffect(() => {
+    setError('');
+    setSuccess('');
+    setTokenValid(false);
     if (!token) {
       setError('Invalid or missing reset token');
       setValidatingToken(false);
       return;
     }
 
-    // Validate token
+    setValidatingToken(true);
+    const controller = new AbortController();
     const validateToken = async () => {
       try {
         const response = await fetch(`/api/auth/validate-reset-token`, {
           method: 'POST',
+          signal: controller.signal,
           headers: {
             'Content-Type': 'application/json',
           },
@@ -53,19 +57,20 @@ const ResetPasswordPage: React.FC = () => {
         });
 
         if (response.ok) {
-          setTokenValid(true);
+          if (!controller.signal.aborted) setTokenValid(true);
         } else {
           const errorData = await response.json();
-          setError(errorData.error || 'Invalid or expired reset token');
+          if (!controller.signal.aborted) setError(errorData.error || 'Invalid or expired reset token');
         }
       } catch (err) {
-        setError('Failed to validate reset token');
+        if (!controller.signal.aborted) setError('Failed to validate reset token');
       } finally {
-        setValidatingToken(false);
+        if (!controller.signal.aborted) setValidatingToken(false);
       }
     };
 
-    validateToken();
+    void validateToken();
+    return () => controller.abort();
   }, [token]);
 
   const onSubmit = async (data: ResetPasswordFormData) => {

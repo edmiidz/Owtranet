@@ -10,7 +10,7 @@
     "dev": "nodemon server.js",
     "build": "cd client && npm run build",
     "setup": "npm ci && cd client && npm ci",
-    "test": "node --test test/*.test.js server/test/*.test.js",
+    "test": "node --test test/*.test.js server/test/*.test.js server/lib/*.test.js",
     "check-schema": "node scripts/check-schema.js"
   },
   "dependencies": {

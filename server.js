@@ -28,6 +28,7 @@ const memberActivity = require('./server/lib/memberActivity'); // GET /api/v1/ac
 const { getRateToBase } = require('./server/lib/exchangeRates'); // base-currency-aware rates
 const { findMissing: findMissingSchema, formatReport: formatSchemaReport } = require('./server/lib/schemaCheck');
 const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUserActivity, clearUserActivity, checkEmailNotification } = require('./server/lib/emailNotifications');
+const { createEmailChallenge, validEmailCredential, redeemEmailChallenge, lifetimeMinutes } = require('./server/lib/emailLoginChallenges');
 const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
 const { canUserViewPost } = require('./server/lib/postVisibility');
 const postRevisions = require('./server/lib/postRevisions'); // post version history
@@ -306,7 +307,7 @@ const octokit = new Octokit({
 });
 
 // Email sending function (updated to use local SMTP as primary)
-async function sendEmail(to, subject, text, html) {
+async function sendEmail(to, subject, text, html, { privateDelivery = false } = {}) {
   if (MAIL_NOREPLY_ADDRESS) {
     // Tell people not to hit Reply, since nobody reads the no-reply mailbox.
     const noReplyText = `This is an automated message from ${MAIL_NOREPLY_ADDRESS}. Replies to this email are not delivered. Please reply on the intranet: ${process.env.BASE_URL || ''}`.trim();
@@ -318,22 +319,18 @@ async function sendEmail(to, subject, text, html) {
   }
 
   console.log('=== SENDING EMAIL ===');
-  console.log('To:', to);
-  console.log('Subject:', subject);
 
-  // Get admin BCC setting from database
   let adminBcc = null;
-  try {
-    const [bccSettings] = await db.execute(
-      'SELECT setting_value FROM system_settings WHERE setting_key = ?',
-      ['email_bcc_admin']
-    );
-    if (bccSettings.length > 0 && bccSettings[0].setting_value.trim()) {
-      adminBcc = bccSettings[0].setting_value.trim();
-      console.log('Admin BCC enabled:', adminBcc);
+  if (!privateDelivery) {
+    try {
+      const [bccSettings] = await db.execute(
+        'SELECT setting_value FROM system_settings WHERE setting_key = ?',
+        ['email_bcc_admin']
+      );
+      adminBcc = bccSettings[0]?.setting_value?.trim() || null;
+    } catch {
+      console.log('Could not retrieve BCC setting, proceeding without BCC');
     }
-  } catch (error) {
-    console.log('Could not retrieve BCC setting, proceeding without BCC');
   }
 
   // Try local SMTP server first (mail.${COMPANY_EMAIL_DOMAIN} on localhost)
@@ -938,7 +935,7 @@ app.post('/api/auth/forgot-password', [
     
     // Send password reset email with link
     try {
-      const resetUrl = `${process.env.BASE_URL}/reset-password?token=${resetToken}`;
+      const resetUrl = `${process.env.BASE_URL}/reset-password#token=${resetToken}`;
       const emailSubject = `🔐 Password Reset Request - ${SITE_NAME}`;
       
       const emailText = `Hi ${user.name},
@@ -996,8 +993,8 @@ ${SITE_NAME} Security System`;
         </div>
       </div>`;
 
-      await sendEmail(email, emailSubject, emailText, emailHtml);
-      console.log(`Password reset email sent to ${email}`);
+      await sendEmail(user.email, emailSubject, emailText, emailHtml, { privateDelivery: true });
+      console.log('Password reset email sent');
       
     } catch (emailError) {
       console.error('Failed to send password reset email:', emailError);
@@ -1142,7 +1139,7 @@ If you weren't expecting this email, you can safely ignore it.
           </div>`;
 
         try {
-          await sendEmail(activeInvite.email, subject, text, html);
+          await sendEmail(activeInvite.email, subject, text, html, { privateDelivery: true });
           console.log(`[EMAIL-AUTH] Registration link resent to invited address: ${activeInvite.email}`);
         } catch (emailError) {
           console.error('[EMAIL-AUTH] Failed to send registration link to invited address:', emailError);
@@ -1200,27 +1197,18 @@ If you weren't expecting this email, you can safely ignore it.
       return res.status(403).json({ error: 'Account is not active' });
     }
 
-    // Generate secure token and 6-digit OTP
-    const token = crypto.randomBytes(32).toString('hex');
-    const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-    const otpCode = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = new Date(Date.now() + 15 * 60 * 1000); // 15 minutes
-
-    // Store token in database
-    await db.execute(
-      'INSERT INTO email_auth_tokens (user_id, token_hash, otp_code, expires_at, ip_address, user_agent, session_version) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      [user.id, tokenHash, otpCode, expiresAt, ipAddress, userAgent, user.session_version]
-    );
-
-    // Create login URL
-    const loginUrl = `${BASE_URL}/login?token=${token}`;
+    const { challengeId, token, otp: otpCode } = await createEmailChallenge(db, user, ipAddress, userAgent);
+    const loginUrl = `${BASE_URL}/login#token=${token}`;
+    // Deliver only to an address stored for the matched account. The lookup
+    // may also accept equivalent Gmail spellings or a database collation match.
+    const recipient = user.company_email?.toLowerCase() === emailLowerCase ? user.company_email : user.email;
 
     // Send email with login link and OTP
     const emailSubject = `🔐 One-Time Login Link - ${SITE_NAME}`;
 
     const emailText = `Hi ${user.name},
 
-You requested a one-time login link for your account: ${email}
+You requested a one-time login link for your account: ${recipient}
 
 Click the link below to sign in:
 ${loginUrl}
@@ -1246,7 +1234,7 @@ ${SITE_NAME} Security System`;
 
       <div style="background: #f8f9fa; padding: 25px; border-radius: 8px; margin-bottom: 25px;">
         <p style="margin: 0 0 15px 0; font-size: 16px;">Hi <strong>${user.name}</strong>,</p>
-        <p style="margin: 0 0 15px 0;">You requested a one-time login link for: <strong>${email}</strong></p>
+        <p style="margin: 0 0 15px 0;">You requested a one-time login link for: <strong>${recipient}</strong></p>
       </div>
 
       <div style="text-align: center; margin-bottom: 25px;">
@@ -1280,17 +1268,18 @@ ${SITE_NAME} Security System`;
     </div>`;
 
     try {
-      await sendEmail(email, emailSubject, emailText, emailHtml);
-      console.log(`Email login link sent to ${email} with OTP: ${otpCode}`);
-    } catch (emailError) {
-      console.error('Failed to send email login link:', emailError);
+      await sendEmail(recipient, emailSubject, emailText, emailHtml, { privateDelivery: true });
+    } catch {
+      await db.execute('UPDATE email_auth_tokens SET used_at = NOW() WHERE challenge_id = ? AND used_at IS NULL', [challengeId]);
+      console.error('Failed to deliver email login request');
       return res.status(500).json({ error: 'Failed to send email. Please try again.' });
     }
 
-    res.json({
+    res.set('Cache-Control', 'no-store').json({
+      challengeId,
       message: 'Login link has been sent to your email.',
       showOtp: true,
-      expiresIn: 15
+      expiresIn: lifetimeMinutes
     });
 
   } catch (error) {
@@ -1302,84 +1291,18 @@ ${SITE_NAME} Security System`;
 // Verify email login token or OTP
 app.post('/api/auth/verify-email-token', async (req, res) => {
   try {
-    const { token, otp } = req.body;
-    const ipAddress = req.ip;
-
-    if (!token && !otp) {
-      return res.status(400).json({ error: 'Token or OTP code is required' });
+    if (!validEmailCredential(req.body || {})) {
+      return res.status(400).json({ error: 'Open the emailed link, or request a new code from the updated sign-in screen.' });
     }
+    const tokenData = await redeemEmailChallenge(db, req.body);
+    if (!tokenData) return res.status(401).json({ error: 'Invalid or expired login request. Request a new email if needed.' });
+    const jwtToken = signSession(tokenData);
 
-    let tokenData;
-
-    if (token) {
-      // Verify by token
-      const tokenHash = crypto.createHash('sha256').update(token).digest('hex');
-
-      const [tokens] = await db.execute(
-        `SELECT eat.*, u.id as userId, u.email, u.name, u.role, u.account_type, u.hourly_rate, u.github_username,
-                u.intranet_username, u.avatar_url, u.company_email, u.bio, u.department,
-                u.position, u.company, u.telephone, u.calendar_link, u.created_at,
-                u.last_login, u.company_email_created_at, u.company_email_last_reset, u.email_provider
-         FROM email_auth_tokens eat
-         JOIN users u ON eat.user_id = u.id AND eat.session_version = u.session_version
-         WHERE eat.token_hash = ?
-         AND eat.expires_at > NOW()
-         AND eat.used_at IS NULL`,
-        [tokenHash]
-      );
-
-      if (tokens.length === 0) {
-        return res.status(401).json({ error: 'Invalid or expired token' });
-      }
-
-      tokenData = tokens[0];
-    } else {
-      // Verify by OTP
-      const [tokens] = await db.execute(
-        `SELECT eat.*, u.id as userId, u.email, u.name, u.role, u.account_type, u.hourly_rate, u.github_username,
-                u.intranet_username, u.avatar_url, u.company_email, u.bio, u.department,
-                u.position, u.company, u.telephone, u.calendar_link, u.created_at,
-                u.last_login, u.company_email_created_at, u.company_email_last_reset, u.email_provider
-         FROM email_auth_tokens eat
-         JOIN users u ON eat.user_id = u.id AND eat.session_version = u.session_version
-         WHERE eat.otp_code = ?
-         AND eat.expires_at > NOW()
-         AND eat.used_at IS NULL
-         ORDER BY eat.created_at DESC
-         LIMIT 1`,
-        [otp]
-      );
-
-      if (tokens.length === 0) {
-        return res.status(401).json({ error: 'Invalid or expired OTP code' });
-      }
-
-      tokenData = tokens[0];
-    }
-
-    if (!canSignIn(tokenData)) return res.status(403).json({ error: 'Account is not active' });
-    const [claimed] = await db.execute(
-      'UPDATE email_auth_tokens SET used_at = NOW() WHERE id = ? AND used_at IS NULL AND expires_at > NOW()',
-      [tokenData.id]
-    );
-    if (!claimed.affectedRows) return res.status(401).json({ error: 'Invalid or expired login request' });
-
-    // Update last login
-    await db.execute(
-      'UPDATE users SET last_login = NOW() WHERE id = ?',
-      [tokenData.userId]
-    );
-
-    // Generate JWT token
-    const jwtToken = signSession({ ...tokenData, id: tokenData.userId });
-
-    console.log(`User ${tokenData.email} logged in via email authentication from ${ipAddress}`);
-
-    res.json({
+    res.set('Cache-Control', 'no-store').json({
       message: 'Login successful',
       token: jwtToken,
       user: {
-        id: tokenData.userId,
+        id: tokenData.id,
         email: tokenData.email,
         name: tokenData.name,
         github_username: tokenData.github_username,
@@ -14350,7 +14273,9 @@ app.get('*', async (req, res) => {
 
     const pageTitle = `${SITE_NAME} - Internal Collaboration`;
     const pageDescription = `${COMPANY_NAME} internal collaboration platform`;
-    const pageUrl = `${BASE_URL}${req.originalUrl}`;
+    const credentialPage = /^\/(login|reset-password)\/?$/i.test(req.path);
+    if (credentialPage) res.set({ 'Referrer-Policy': 'no-referrer', 'Cache-Control': 'no-store' });
+    const pageUrl = `${BASE_URL}${credentialPage ? req.path : req.originalUrl}`;
 
     // Inject branded <title>
     html = html.replace(/<title>[^<]*<\/title>/, `<title>${pageTitle}</title>`);

@@ -104,12 +104,12 @@ export const authApi = {
     return response.data;
   },
 
-  requestEmailLogin: async (email: string): Promise<{ message: string; showOtp: boolean; expiresIn: number }> => {
+  requestEmailLogin: async (email: string): Promise<{ message: string; showOtp: boolean; challengeId?: string; expiresIn: number }> => {
     const response = await api.post('/auth/email-login', { email });
     return response.data;
   },
 
-  verifyEmailToken: async (tokenOrOtp: { token?: string; otp?: string }): Promise<AuthResponse> => {
+  verifyEmailToken: async (tokenOrOtp: { token: string } | { challengeId: string; otp: string }): Promise<AuthResponse> => {
     const response = await api.post('/auth/verify-email-token', tokenOrOtp);
     return response.data;
   },
