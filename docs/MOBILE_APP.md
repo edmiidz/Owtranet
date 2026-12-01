@@ -11,7 +11,7 @@ Station (spoken summaries of forum posts), and push notifications.
 | Mobile API | `server/routes/mobile.js` → `/api/mobile/*` | Bootstrap, badge counts, home aggregate, push-token registration. |
 | Radio API | `server/routes/radio.js` → `/api/radio/*` | Per-listener, permission-filtered feed of pre-generated TTS segments. |
 | Radio worker | `server/cron/radioWorker.js` | Layer 1: background process that writes a TTS-friendly segment per post. |
-| Push dispatcher | `server/cron/pushDispatcher.js` | Tails notifications / DMs / group messages → FCM push. |
+| Push dispatcher | `server/cron/pushDispatcher.js` | Tails notifications / DMs / group messages and sends generic APNs or FCM alerts. |
 | Shared libs | `server/lib/postVisibility.js`, `radioSummarizer.js`, `fcmPush.js` | One visibility predicate for every consumer; Claude summarizer; FCM HTTP v1 client. |
 | Schema | `server/migrations/add_mobile_radio.sql` | `radio_segments`, `radio_listens`, `mobile_devices`, `mobile_push_state`. |
 
@@ -77,8 +77,11 @@ spoken-friendly prose and they inherit the post's visibility rules.
 | GET | `/api/mobile/bootstrap` | JWT | Fresh user row, branding, features, badge counts. |
 | GET | `/api/mobile/counts` | JWT | `unread_notifications`, `unread_messages`, `pending_agreements`, `radio_unheard`. |
 | GET | `/api/mobile/home` | JWT | Recent visible posts, pending agreement assignments, quicklinks, recent DMs. |
-| POST | `/api/mobile/devices` | JWT | `{push_token, platform, device_name?, app_version?}` (Expo token). |
-| DELETE | `/api/mobile/devices/:token` | JWT | On sign-out. |
+| POST | `/api/mobile/push-session` | JWT | Prepare a disable-only receipt before registering. |
+| DELETE | `/api/mobile/push-session` | JWT | End this login's push delivery. |
+| POST | `/api/mobile/push-session/revoke` | Disable-only receipt in body | End the original login's delivery after sign-out. Acknowledged with HTTP 204. |
+| POST | `/api/mobile/devices` | JWT | `{push_token, platform, device_name?, app_version?}` (native APNs or FCM token). |
+| DELETE | `/api/mobile/devices/:token` | JWT | Legacy removal, scoped to the original login. |
 | GET | `/api/radio/feed` | JWT | `?days=7&limit=30&unheard=1&since=ISO` → `{station, segments[]}`. |
 | GET | `/api/radio/segments/:id` | JWT | Permission-checked single segment. |
 | POST | `/api/radio/segments/:id/listened` | JWT | `{completed?: boolean}`; idempotent. |
@@ -189,10 +192,7 @@ npx expo run:android
 - **Quick share** (`/share`, deep link `intranet://share?url=&title=&text=`) is the mobile
   equivalent of the Chrome post-creator extension: clipboard URL → forum post tagged
   `shared-link`.
-- Push: native **FCM** registration tokens (`getDevicePushTokenAsync()`) registered on
-  launch; server-side `pushDispatcher.js` sends via FCM HTTP v1 for new notifications,
-  DMs and group messages. Tapping deep-links into the thread. See "Push notifications"
-  below (Android via FCM, iOS via APNs).
+- Native APNs and FCM alerts open the authenticated Notifications screen. It loads activity from the current workspace.
 - Radio playback uses `expo-speech`. iOS background audio mode is declared in
   `app.json`; Android cannot pause TTS mid-utterance so pause restarts the segment.
 
@@ -257,13 +257,37 @@ DM inserted ──▶ pushDispatcher.js (PM2, polls every 20s, high-water marks 
  UNREGISTERED ─▶ is_active = 0   (BadDeviceToken is retried once on the other APNs environment)
          └─────────┬──────────┘
                    ▼
-   device ──▶ tap ──▶ hrefForNotificationData() ──▶ /messages/<conversation_id>
+   device ──▶ tap ──▶ hrefForNotificationData() ──▶ /notifications
 ```
 
-The app registers whatever `Notifications.getDevicePushTokenAsync()` returns on its platform
-(`mobile/src/lib/push.ts`) — an FCM registration token on Android, a raw APNs device token on
-iOS — and POSTs it to `/api/mobile/devices` on every launch that has a session. No Firebase
-iOS SDK is involved.
+The app registers the native device token with its current workspace. Each registration
+belongs to a specific login, expires within 24 hours, and ends at the workspace session's
+expiry if earlier. The app renews during foreground use after six hours. Signing out,
+a revoked session version, or an inactive account prevents further delivery under that login.
+The dispatcher rechecks eligibility before each provider batch. The OS may already have
+accepted a notification when sign-out occurs.
+
+Provider payloads contain a generic alert and a route to Notifications. Names, message text,
+workspace metadata, conversation IDs and post links remain inside the authenticated app.
+The APNs expiration and FCM TTL request immediate delivery only. Sign-out also dismisses
+presented notifications and clears the badge.
+
+Before activating a registration, the app stores a disable-only receipt in SecureStore.
+On sign-out, it can delete the workspace access token immediately. It retains the receipt
+and the issuing workspace and retries on launch, foregrounding and while active until the
+workspace acknowledges revocation or the session expires. A later sign-in or workspace
+switch uses its own receipt. Offline, the server can send generic alerts until it receives
+revocation or the lease expires.
+
+Each visit to a saved account gets a new push lease, including switching back
+to a previously signed-in account. A queued cleanup for an earlier visit can
+retire only that visit. Returning to the same account keeps its saved login.
+
+For an existing installation, stop the old API and push dispatcher, apply
+`server/migrations/add_session_versions.sql` and `server/migrations/bind_mobile_push_sessions.sql`,
+then start the updated services. Older unbound registrations are disabled. Existing clients
+may register directly while updating. They receive generic alerts on a bounded lease,
+and should upgrade for offline sign-out retries.
 
 **Firebase setup (Android).** Create a Firebase project, add an Android app with your
 package name (the `android.package` in `mobile/app.json`), download its
@@ -292,8 +316,7 @@ entitlement when archiving). `APNS_ENV` is only the first environment tried; a
 `BadDeviceToken` is retried on the other one and the answer is remembered per token, so both
 kinds of build get their pushes.
 
-**Test a device** without creating a DM: `node server/scripts/sendTestPush.js --user <id>`
-(add `--dm <conversation_id>` to test the deep link).
+**Test a device** without creating a DM: `node server/scripts/sendTestPush.js --user <id>`.
 
 **A second instance** needs its own `FCM_SERVICE_ACCOUNT_FILE` (the same service account
 is fine) and its own Android app registered in Firebase if its package name differs.

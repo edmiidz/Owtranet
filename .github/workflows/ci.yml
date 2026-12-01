@@ -66,3 +66,7 @@ jobs:
           DB_HOST: 127.0.0.1
           DB_USER: root
         run: test/db/access-test.sh
+      - name: Mobile push lease isolation and account switching
+        env:
+          OWTRANET_PUSH_TEST_PORT: 3306
+        run: node --test server/test/mobilePushSessions.test.js

@@ -2,7 +2,7 @@ import { router } from 'expo-router';
 import { useAuthStore } from '@/stores/auth';
 import { useBadges } from '@/stores/badges';
 import { useRadio } from '@/stores/radio';
-import { unregisterPush, usePendingNotificationHref } from '@/lib/push';
+import { usePendingNotificationHref } from '@/lib/push';
 
 /**
  * Account switching (Owtranet#6). Only the active account is "signed in" as far
@@ -17,7 +17,6 @@ async function leaveActiveAccount(): Promise<void> {
   radio.stop();
   useRadio.setState({ feed: null, queue: [], index: 0, loops: 0, error: null });
   usePendingNotificationHref.getState().set(null);
-  if (useAuthStore.getState().token) await unregisterPush();
   useBadges.getState().set({ unread_notifications: 0, unread_messages: 0, pending_agreements: 0, open_tasks: 0, radio_unheard: 0 });
 }
 

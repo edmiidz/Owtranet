@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect } from 'react';
 import { Stack, useRouter } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { AppState, useColorScheme } from 'react-native';
@@ -9,7 +9,8 @@ import { ConversationProvider } from '@elevenlabs/react-native';
 import { useAuthStore } from '@/stores/auth';
 import { useBadges } from '@/stores/badges';
 import { useRadio } from '@/stores/radio';
-import { queueNotificationResponse, registerForPush } from '@/lib/push';
+import { queueNotificationResponse, registerForPush, usePendingNotificationHref } from '@/lib/push';
+import { retryPushRevocations } from '@/lib/pushReceipts';
 import { Loading } from '@/components/ui';
 import { palette } from '@/theme';
 
@@ -21,35 +22,44 @@ export default function RootLayout() {
   const hydrate = useAuthStore(s => s.hydrate);
   const refreshBadges = useBadges(s => s.refresh);
   const router = useRouter();
-  const registered = useRef<string | null>(null);
+  const workspace = useAuthStore(s => s.workspaceUrl);
+  const activation = useAuthStore(s => s.pushActivation);
+  const requiresAgreement = useAuthStore(s => s.requiresAgreement);
 
   useEffect(() => { hydrate(); useRadio.getState().loadSettings(); }, [hydrate]);
 
   // Push registration + badge refresh whenever we have a session / come to foreground.
   useEffect(() => {
-    if (!token) { registered.current = null; return; }
-    refreshBadges();
-    if (registered.current !== token) {
-      registered.current = token;
-      registerForPush();
-      // Refresh workspace branding + feature info (e.g. the Call AI agent) for sessions that predate them.
-      const { workspaceUrl, setBranding, setAiAgent } = useAuthStore.getState();
-      mobileApi.config(workspaceUrl).then((cfg) => { setBranding(cfg); setAiAgent(cfg.ai_agent); }).catch(() => {});
+    if (!hydrated) return;
+    function refresh() {
+      void retryPushRevocations(useAuthStore.getState).catch(() => {});
+      if (!token || requiresAgreement) return;
+      refreshBadges();
+      void registerForPush();
     }
-    const sub = AppState.addEventListener('change', (st) => { if (st === 'active') refreshBadges(); });
-    const timer = setInterval(refreshBadges, 60_000);
+    usePendingNotificationHref.getState().set(null);
+    refresh();
+    if (token && !requiresAgreement) {
+      mobileApi.config(workspace).then(cfg => {
+        const state = useAuthStore.getState();
+        if (state.token === token && state.workspaceUrl === workspace) { state.setBranding(cfg); state.setAiAgent(cfg.ai_agent); }
+      }).catch(() => {});
+    }
+    const sub = AppState.addEventListener('change', st => { if (st === 'active') refresh(); });
+    const timer = setInterval(() => { if (AppState.currentState === 'active') refresh(); }, 60_000);
     return () => { sub.remove(); clearInterval(timer); };
-  }, [token, refreshBadges]);
+  }, [hydrated, token, workspace, activation, requiresAgreement, refreshBadges]);
 
   // Tapping a push notification deep-links into the app. Never navigate from
   // here: on a cold start no navigator exists yet (see usePendingNotificationHref);
   // the (app) layout consumes the parked href once it is mounted.
   useEffect(() => {
+    if (!hydrated) return;
     const sub = Notifications.addNotificationResponseReceivedListener(queueNotificationResponse);
     try { queueNotificationResponse(Notifications.getLastNotificationResponse()); } catch { /* not available on this platform */ }
     const fg = Notifications.addNotificationReceivedListener(() => refreshBadges());
     return () => { sub.remove(); fg.remove(); };
-  }, [refreshBadges]);
+  }, [hydrated, refreshBadges]);
 
   // iOS share sheet / Android "Share to…" → Quick share screen (post or DM). Must live in the root layout (expo-router).
   const { hasShareIntent, shareIntent, resetShareIntent } = useShareIntent({ resetOnBackground: false });

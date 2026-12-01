@@ -2,17 +2,19 @@ import * as Notifications from 'expo-notifications';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
 import { Platform } from 'react-native';
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { create } from 'zustand';
-import { mobileApi } from '@/api';
-import { hrefForNotification } from '@/lib/notificationHref';
+import { useAuthStore } from '@/stores/auth';
+import { activatePush, preparePush, retryPushRevocations } from './pushReceipts';
 
-const TOKEN_KEY = 'intranet.pushToken';
+let requestedPermission = false;
+let registering: Promise<string | null> | null = null;
+let lastSuccess: { tag: string; workspace: string; at: number } | null = null;
 
 Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true, shouldShowList: true, shouldPlaySound: true, shouldSetBadge: true,
-  }),
+  handleNotification: async () => {
+    const show = !!useAuthStore.getState().token && !useAuthStore.getState().requiresAgreement;
+    return { shouldShowBanner: show, shouldShowList: show, shouldPlaySound: show, shouldSetBadge: show };
+  },
 });
 
 /**
@@ -21,41 +23,52 @@ Notifications.setNotificationHandler({
  * (simulators, missing google-services.json, denied permission).
  */
 export async function registerForPush(): Promise<string | null> {
-  try {
+  if (registering) return registering;
+  const scope = useAuthStore.getState();
+  if (!scope.token || scope.requiresAgreement) return null;
+  const tag = scope.pushActivation;
+  if (lastSuccess && lastSuccess.tag === tag && lastSuccess.workspace === scope.workspaceUrl &&
+      Date.now() - lastSuccess.at < 6 * 3600000) return null;
+  const current = () => useAuthStore.getState();
+  const stillCurrent = () => current().pushActivation === scope.pushActivation && current().token === scope.token && current().workspaceUrl === scope.workspaceUrl && !current().requiresAgreement;
+  registering = (async () => {
     if (!Device.isDevice) return null;
     if (Platform.OS === 'android') {
       await Notifications.setNotificationChannelAsync('default', {
         name: 'Default', importance: Notifications.AndroidImportance.HIGH, vibrationPattern: [0, 250, 250, 250],
       });
     }
-    const { status: existing } = await Notifications.getPermissionsAsync();
-    let status = existing;
-    if (existing !== 'granted') status = (await Notifications.requestPermissionsAsync()).status;
+    const permission = await Notifications.getPermissionsAsync();
+    let status = permission.status;
+    if (status !== 'granted' && permission.canAskAgain && !requestedPermission) {
+      requestedPermission = true;
+      status = (await Notifications.requestPermissionsAsync()).status;
+    }
     if (status !== 'granted') return null;
 
     // Native FCM registration token — the server talks to FCM HTTP v1 directly,
     // so there is no Expo push service and no EAS project id in the loop.
     const tokenResponse = await Notifications.getDevicePushTokenAsync();
     const token = String(tokenResponse.data);
-    await mobileApi.registerDevice({
+    if (!stillCurrent() || !await preparePush(scope, current) || !stillCurrent()) return null;
+    await activatePush(scope, {
       push_token: token,
       platform: Platform.OS,
       device_name: `${Device.manufacturer || ''} ${Device.modelName || ''}`.trim() || undefined,
       app_version: Constants.expoConfig?.version,
     });
-    await AsyncStorage.setItem(TOKEN_KEY, token);
+    if (!stillCurrent()) return null;
+    lastSuccess = { tag, workspace: scope.workspaceUrl, at: Date.now() };
     return token;
-  } catch (e) {
+  })().catch(e => {
     console.warn('[push] registration skipped:', (e as Error).message);
     return null;
-  }
-}
-
-export async function unregisterPush(): Promise<void> {
-  try {
-    const token = await AsyncStorage.getItem(TOKEN_KEY);
-    if (token) { await mobileApi.unregisterDevice(token); await AsyncStorage.removeItem(TOKEN_KEY); }
-  } catch { /* ignore */ }
+  }).finally(() => {
+    registering = null;
+    if (current().token && !stillCurrent() && !current().requiresAgreement) void registerForPush();
+    void retryPushRevocations(current).catch(() => {});
+  });
+  return registering;
 }
 
 /**
@@ -79,7 +92,7 @@ export const usePendingNotificationHref = create<{ href: string | null; set: (hr
 /** Park the tapped notification's target route; safe to call with null. */
 export function queueNotificationResponse(resp: Notifications.NotificationResponse | null | undefined): void {
   const href = resp ? hrefForNotificationData(resp.notification.request.content.data) : null;
-  if (href) usePendingNotificationHref.getState().set(href);
+  if (href && useAuthStore.getState().token) usePendingNotificationHref.getState().set(href);
   // A response is handled once: otherwise it would replay every time the (app)
   // layout mounts (logout → login) or the root layout re-runs its effect.
   try { Notifications.clearLastNotificationResponse(); } catch { /* older native module */ }
@@ -87,10 +100,7 @@ export function queueNotificationResponse(resp: Notifications.NotificationRespon
 
 /** Route a tapped notification to the right screen. Returns an expo-router href. */
 export function hrefForNotificationData(data: any): string | null {
-  if (!data) return null;
-  if (data.kind === 'dm' && data.conversation_id) return `/messages/${data.conversation_id}`;
-  if (data.kind === 'group' && data.group_id) return `/groups/${data.group_id}`;
-  // pushDispatcher spreads notifications.data into the payload next to `type`.
-  if (data.kind === 'notification') return hrefForNotification(data.type, data) ?? '/notifications';
-  return null;
+  // Historical notifications can outlive a login. Fetch fresh activity under
+  // the current account instead of following an old workspace-specific route.
+  return data?.kind ? '/notifications' : null;
 }

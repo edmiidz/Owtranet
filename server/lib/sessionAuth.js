@@ -1,4 +1,5 @@
 const jwt = require('jsonwebtoken');
+const { randomUUID } = require('node:crypto');
 
 const issuer = 'owtranet';
 const sessionAudience = 'owtranet-workspace';
@@ -22,7 +23,7 @@ function signSession(user, expiresIn = '7d') {
     // authorization and profile fields from the database on every request.
     email: user.email,
     github_username: user.github_username,
-  }, process.env.JWT_SECRET, { algorithm: 'HS256', issuer, audience: sessionAudience, expiresIn });
+  }, process.env.JWT_SECRET, { algorithm: 'HS256', issuer, audience: sessionAudience, jwtid: randomUUID(), expiresIn });
 }
 
 function verifyToken(token, key, audience) {

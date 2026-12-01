@@ -11,7 +11,9 @@
  */
 const express = require('express');
 const { visiblePostsWhere } = require('../lib/postVisibility');
-const { isPushToken } = require('../lib/push');
+const { isPushToken, normalizePushToken } = require('../lib/push');
+const pushSessions = require('../lib/mobilePushSessions');
+const bearer = req => req.get('Authorization').slice(7);
 
 const MIN_APP_VERSION = process.env.MOBILE_MIN_APP_VERSION || '1.0.0';
 
@@ -47,6 +49,14 @@ module.exports = function createMobileRouter({ db, authenticateToken, baseCurren
       ai_agent: callAi.info(),
       server_time: new Date().toISOString()
     });
+  });
+
+  // A device can finish sign-out after deleting its workspace credentials.
+  router.post('/push-session/revoke', async (req, res) => {
+    try {
+      if (!await pushSessions.revokeReceipt(db, req.body?.receipt)) return res.sendStatus(400);
+      res.sendStatus(204);
+    } catch { res.sendStatus(503); }
   });
 
   router.use(authenticateToken);
@@ -195,21 +205,44 @@ module.exports = function createMobileRouter({ db, authenticateToken, baseCurren
     }
   });
 
+  // New clients use a fresh identifier on account activation. Omitted values
+  // retain the legacy one-lease-per-bearer registration contract.
+  function validateActivation(req, res, next) {
+    const value = req.method === 'DELETE' ? req.query.activation : req.body?.activation;
+    if (value !== undefined && (typeof value !== 'string' || !/^[a-z0-9]{1,64}$/.test(value))) {
+      return res.status(400).json({ error: 'Invalid push activation' });
+    }
+    req.pushActivation = value;
+    next();
+  }
+
+  router.delete('/push-session', validateActivation, async (req, res) => {
+    try {
+      await pushSessions.prepare(db, bearer(req), req.sessionClaims, { revoked: true, activation: req.pushActivation });
+      res.sendStatus(204);
+    } catch { res.sendStatus(503); }
+  });
+
+  router.post('/push-session', validateActivation, async (req, res) => {
+    try {
+      res.set('Cache-Control', 'no-store').json(await pushSessions.prepare(db, bearer(req), req.sessionClaims, { activation: req.pushActivation }));
+    } catch { res.sendStatus(503); }
+  });
+
   /**
    * POST /api/mobile/devices  { push_token, platform, device_name?, app_version? }
    * Registers (or refreshes) an FCM registration token for the current user.
    */
-  router.post('/devices', async (req, res) => {
+  router.post('/devices', validateActivation, async (req, res) => {
     try {
       const { push_token, platform = 'unknown', device_name = null, app_version = null } = req.body || {};
       if (!isPushToken(push_token)) return res.status(400).json({ error: 'push_token must be an FCM registration token (Android) or APNs device token (iOS)' });
       const plat = ['ios', 'android', 'web'].includes(platform) ? platform : 'unknown';
-      await db.execute(
-        `INSERT INTO mobile_devices (user_id, platform, push_token, device_name, app_version, is_active, last_seen_at)
-         VALUES (?, ?, ?, ?, ?, 1, NOW())
-         ON DUPLICATE KEY UPDATE user_id = VALUES(user_id), platform = VALUES(platform), device_name = VALUES(device_name),
-           app_version = VALUES(app_version), is_active = 1, last_seen_at = NOW()`,
-        [req.user.userId, plat, push_token, device_name, app_version]);
+      if (push_token.length > 512) return res.status(400).json({ error: 'Invalid device token length' });
+      const registered = await pushSessions.registerDevice(db, bearer(req), req.sessionClaims, {
+        platform: plat, activation: req.pushActivation, push_token: normalizePushToken(push_token), device_name, app_version
+      });
+      if (!registered) return res.status(409).json({ error: 'Push session has ended' });
       res.json({ ok: true });
     } catch (error) {
       console.error('[mobile] register device error:', error);
@@ -218,10 +251,10 @@ module.exports = function createMobileRouter({ db, authenticateToken, baseCurren
   });
 
   /** DELETE /api/mobile/devices/:token — on logout. */
-  router.delete('/devices/:token', async (req, res) => {
+  router.delete('/devices/:token', validateActivation, async (req, res) => {
     try {
-      await db.execute('UPDATE mobile_devices SET is_active = 0 WHERE push_token = ? AND user_id = ?',
-        [req.params.token, req.user.userId]);
+      await db.execute('UPDATE mobile_devices SET is_active = 0 WHERE push_token = ? AND user_id = ? AND push_session_id = ?',
+        [normalizePushToken(req.params.token), req.user.userId, pushSessions.sessionId(bearer(req), req.pushActivation)]);
       res.json({ ok: true });
     } catch (error) {
       res.status(500).json({ error: 'Failed to unregister device' });

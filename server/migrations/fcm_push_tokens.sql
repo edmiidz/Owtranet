@@ -10,7 +10,7 @@
 -- so the UNIQUE KEY on push_token is unaffected.
 
 ALTER TABLE mobile_devices
-  MODIFY COLUMN push_token VARCHAR(512) NOT NULL;
+  MODIFY COLUMN push_token VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL;
 
 -- Any Expo-format tokens left over from the previous implementation can never be
 -- delivered by the FCM sender; deactivate them so devices re-register on next launch.

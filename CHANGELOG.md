@@ -9,6 +9,11 @@ upgrade needs. To upgrade any instance from any earlier version, follow
 
 ### Upgrade steps
 
+- Stop the old mobile push worker and API, run
+  `server/migrations/bind_mobile_push_sessions.sql` after the session migration,
+  and restart both. Returning users register their phones again on app launch.
+  Update the mobile client for offline sign-out cleanup and account switching.
+
 - Apply `add_session_versions.sql` and `add_email_login_challenges.sql` before
   restarting the app. Update web and mobile clients together. Members must sign
   in again and request fresh login or reset links. The updated mobile client
@@ -116,6 +121,10 @@ Mobile fixes ship with the next app build.
   the full date, time and time zone.
 
 ### Fixes
+
+- Mobile push registrations follow the active member and account activation,
+  expire within 24 hours and can be disabled after offline sign-out. Pushes
+  display a generic activity alert and open the current account’s notifications.
 
 - Workspace sessions recheck current account membership and version. Email
   login links and codes share a single use and an attempt limit, and login and
