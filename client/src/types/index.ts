@@ -41,6 +41,13 @@ export interface User {
   activity_status?: 'active' | 'inactive' | 'pending';
 }
 
+// Profile fields depend on who is reading. Directory readers receive work contact details.
+export interface MemberProfile extends Omit<User, 'email'> {
+  email?: string;
+  posts: Pick<Post, 'id' | 'title' | 'slug' | 'view_count' | 'created_at'>[];
+  github_issues: GitHubIssue[];
+}
+
 // An intranet AI agent's profile block.
 export interface AiAgentProfile {
   handle: string;

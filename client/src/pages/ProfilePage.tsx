@@ -22,8 +22,8 @@ import {
 import { useAuthStore } from '../stores/authStore';
 import AiAgentPanel from '../components/AiAgentPanel';
 import { useBrandingStore } from '../stores/brandingStore';
-import { usersApi, githubApi, agreementsApi, payrollApi } from '../utils/api';
-import type { User as UserType, GitHubIssue, Post, UserAgreement, MaskedPayrollDetails, RevealedPayrollDetails, PayrollFormData } from '../types';
+import { usersApi, agreementsApi, payrollApi } from '../utils/api';
+import type { MemberProfile, UserAgreement, MaskedPayrollDetails, RevealedPayrollDetails, PayrollFormData } from '../types';
 import LinkifiedText from '../components/LinkifiedText';
 
 // Masked payroll details card. Owner sees masked values + edit form; an admin
@@ -217,9 +217,9 @@ const ProfilePage: React.FC = () => {
   const { username } = useParams<{ username: string }>();
   const { user: currentUser, updateUser } = useAuthStore();
   const { companyName, companyEmailDomain, emailProviders, defaultEmailProvider, emailNotifyAwayMinutes } = useBrandingStore();
-  const [profile, setProfile] = useState<UserType | null>(null);
-  const [githubIssues, setGithubIssues] = useState<GitHubIssue[]>([]);
-  const [userPosts, setUserPosts] = useState<Post[]>([]);
+  const [profile, setProfile] = useState<MemberProfile | null>(null);
+  const githubIssues = profile?.github_issues ?? [];
+  const userPosts = profile?.posts ?? [];
   const [isLoading, setIsLoading] = useState(true);
   const [isEditing, setIsEditing] = useState(false);
   const [error, setError] = useState<string>('');
@@ -228,10 +228,7 @@ const ProfilePage: React.FC = () => {
   const [userAgreements, setUserAgreements] = useState<UserAgreement[]>([]);
   const [myPendingAssignments, setMyPendingAssignments] = useState<{ id: number; title: string; version: string }[]>([]);
 
-  // Check if viewing own profile (handle both username and ID formats)
-  const isOwnProfile = username?.startsWith('id:') 
-    ? parseInt(username.substring(3)) === currentUser?.id
-    : currentUser?.intranet_username === username || currentUser?.github_username === username;
+  const isOwnProfile = !!profile && profile.id === currentUser?.id;
   const canEdit = isOwnProfile || currentUser?.role === 'admin';
   const isAdmin = currentUser?.role === 'admin';
 
@@ -252,30 +249,7 @@ const ProfilePage: React.FC = () => {
         const userData = await usersApi.getUser(username);
         setProfile(userData);
         
-        // Extract posts and GitHub issues from the API response (cast to any for extended data)
-        const userDataExtended = userData as any;
-        
-        if (userDataExtended.posts) {
-          setUserPosts(userDataExtended.posts);
-        }
-        
-        if (userDataExtended.github_issues) {
-          setGithubIssues(userDataExtended.github_issues);
-        }
-        
-        // Also try to load GitHub issues separately if not included
-        if (!userDataExtended.github_issues || userDataExtended.github_issues.length === 0) {
-          try {
-            const issues = await githubApi.getUserIssues(username);
-            setGithubIssues(issues);
-          } catch (error) {
-            console.error('Failed to load GitHub issues:', error);
-          }
-        }
-
-        // Set form defaults
-        // Load agreement information for admins or own profile
-        if (isAdmin || isOwnProfile) {
+        if (isAdmin || userData.id === currentUser?.id) {
           try {
             const agreements = await agreementsApi.getUserAgreements(userData.id);
             setUserAgreements(agreements);
@@ -285,7 +259,7 @@ const ProfilePage: React.FC = () => {
         }
 
         // Own profile: surface agreements assigned to me that still need signing
-        if (isOwnProfile) {
+        if (userData.id === currentUser?.id) {
           try {
             const assignments = await agreementsApi.getMyAssignments();
             setMyPendingAssignments(assignments.filter((a) => a.status === 'pending'));
@@ -295,6 +269,8 @@ const ProfilePage: React.FC = () => {
         }
 
         reset({
+          email: userData.email || undefined,
+          other_emails: userData.other_emails || '',
           bio: userData.bio || '',
           department: userData.department || '',
           position: userData.position || '',
@@ -317,7 +293,7 @@ const ProfilePage: React.FC = () => {
     };
 
     loadProfile();
-  }, [username, reset]);
+  }, [username, reset, currentUser?.id, isAdmin, defaultEmailProvider]);
 
   const onUpdateProfile = async (data: ProfileUpdateFormData) => {
     if (!profile) return;
@@ -380,7 +356,7 @@ const ProfilePage: React.FC = () => {
     }
   };
 
-  const ProfilePicture: React.FC<{ user: UserType; size?: 'sm' | 'md' | 'lg' | 'xl' }> = ({ 
+  const ProfilePicture: React.FC<{ user: MemberProfile; size?: 'sm' | 'md' | 'lg' | 'xl' }> = ({
     user, 
     size = 'lg' 
   }) => {
@@ -545,15 +521,17 @@ const ProfilePage: React.FC = () => {
 
             {/* Contact Info */}
             <div className="mt-4 flex flex-wrap gap-4">
-              <div className="flex items-center text-gray-600">
-                <Mail className="h-4 w-4 mr-2" />
-                <a 
-                  href={`mailto:${profile.company_email || profile.email}`}
-                  className="text-blue-600 hover:text-blue-800 hover:underline"
-                >
-                  {profile.company_email || profile.email}
-                </a>
-              </div>
+              {(profile.company_email || profile.email) && (
+                <div className="flex items-center text-gray-600">
+                  <Mail className="h-4 w-4 mr-2" />
+                  <a
+                    href={`mailto:${profile.company_email || profile.email}`}
+                    className="text-blue-600 hover:text-blue-800 hover:underline"
+                  >
+                    {profile.company_email || profile.email}
+                  </a>
+                </div>
+              )}
               {profile.telephone && (
                 <div className="flex items-center text-gray-600">
                   <Phone className="h-4 w-4 mr-2" />
@@ -607,7 +585,7 @@ const ProfilePage: React.FC = () => {
                   }).replace(',', '')}</span>
                 </div>
               )}
-              {!profile.last_login && !isAgentOnlyAccount && (
+              {canEdit && !profile.last_login && !isAgentOnlyAccount && (
                 <div className="flex items-center text-gray-600">
                   <Calendar className="h-4 w-4 mr-2" />
                   <span className="text-yellow-600">Never logged in</span>
@@ -1219,12 +1197,14 @@ const ProfilePage: React.FC = () => {
             <div className="text-2xl font-bold text-gray-600">{githubIssues.filter(i => i.state === 'closed').length}</div>
             <div className="text-sm text-gray-600">Closed Issues</div>
           </div>
-          <div className="text-center">
-            <div className="text-2xl font-bold text-blue-600">
-              {profile.last_login ? Math.floor((Date.now() - new Date(profile.last_login).getTime()) / (1000 * 60 * 60 * 24)) : '—'}
+          {canEdit && (
+            <div className="text-center">
+              <div className="text-2xl font-bold text-blue-600">
+                {profile.last_login ? Math.floor((Date.now() - new Date(profile.last_login).getTime()) / (1000 * 60 * 60 * 24)) : '—'}
+              </div>
+              <div className="text-sm text-gray-600">Days Since Login</div>
             </div>
-            <div className="text-sm text-gray-600">Days Since Login</div>
-          </div>
+          )}
           {profile.total_investment !== undefined && (
             <div className="text-center">
               <div className="text-2xl font-bold text-green-600">
@@ -1357,4 +1337,9 @@ const AIAgentWidget: React.FC<AIAgentWidgetProps> = ({ embedCode, userName, titl
   );
 };
 
-export default ProfilePage;
+// Discard the previous viewer’s cached form when profile or identity changes.
+export default function ProfileRoute() {
+  const { username } = useParams<{ username: string }>();
+  const viewer = useAuthStore(state => state.user);
+  return <ProfilePage key={JSON.stringify([username, viewer?.id, viewer?.role])} />;
+}

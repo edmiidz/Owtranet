@@ -19,6 +19,7 @@
  * agents and personas (see docs/PLUGINS.md "Agents and personas"), so an
  * instance adds or replaces agents without editing this file.
  */
+const { visiblePostsWhere } = require('./postVisibility');
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
@@ -394,10 +395,11 @@ function createAgentResponder({ getDb, createComment, sendDirectMessage, postGro
 
   async function runReply(replyId, agent, source) {
     try {
+      const vis = visiblePostsWhere('p', agent.user_id);
       const [[post]] = await db.execute(
         `SELECT p.id, p.title, p.content, p.slug, u.name AS author_name
-           FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?`,
-        [source.postId]
+           FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ? AND ${vis.sql}`,
+        [source.postId, ...vis.params]
       );
       if (!post) throw new Error('Post no longer exists');
       const [comments] = await db.execute(
@@ -644,7 +646,11 @@ function createAgentResponder({ getDb, createComment, sendDirectMessage, postGro
 
   async function runGroupReply(replyId, agent, msg) {
     try {
-      const [[group]] = await db.execute('SELECT name FROM `groups` WHERE id = ?', [msg.groupId]);
+      const [[group]] = await db.execute(
+        `SELECT g.name FROM \`groups\` g WHERE g.id = ? AND g.is_active = 1 AND
+          (g.visibility = 'public' OR EXISTS (SELECT 1 FROM group_members m WHERE m.group_id = g.id AND m.user_id = ?))`,
+        [msg.groupId, agent.user_id]
+      );
       if (!group) throw new Error('Group no longer exists');
 
       const [history] = await db.execute(
@@ -733,7 +739,7 @@ function createAgentResponder({ getDb, createComment, sendDirectMessage, postGro
     try {
       const [[post]] = await db.execute(
         `SELECT p.id, p.title, p.content, p.attachment_original_name, u.name AS author_name
-           FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ?`,
+           FROM posts p JOIN users u ON u.id = p.user_id WHERE p.id = ? AND p.visibility = 'all_members'`,
         [postId]
       );
       if (!post) throw new Error('Post no longer exists');

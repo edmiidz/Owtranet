@@ -41,7 +41,8 @@ INSERT INTO users (id, email, password, name, intranet_username, role) VALUES
   (11, 'author@example.com',  'x', 'Author',   'author',  'user'),
   (12, 'granted@example.com', 'x', 'Granted',  'granted', 'user'),
   (13, 'other@example.com',   'x', 'Other',    'other',   'user'),
-  (14, 'coed@example.com',    'x', 'Coeditor', 'coed',    'user');
+  (14, 'coed@example.com',    'x', 'Coeditor', 'coed',    'user'),
+  (15, 'admin@example.com',   'x', 'Admin',    'fixture-admin', 'admin');
 INSERT INTO posts (id, user_id, title, content, slug, visibility) VALUES
   (101, 11, 'Everyone',    'c', 'everyone-101', 'all_members'),
   (102, 11, 'Author only', 'c', 'author-102',   'author_only'),
@@ -49,6 +50,33 @@ INSERT INTO posts (id, user_id, title, content, slug, visibility) VALUES
   (104, 11, 'Legacy',      'c', 'legacy-104',   NULL);
 INSERT INTO post_visibility (post_id, user_id, granted_by) VALUES (103, 12, 11);
 INSERT INTO post_editors   (post_id, user_id, granted_by) VALUES (102, 14, 11);
+UPDATE users SET email_notification_mode='never' WHERE id BETWEEN 11 AND 14;
+UPDATE users SET company_email='author@work.example.com', telephone='555-0100' WHERE id=11;
+INSERT INTO api_tokens (token, name, created_by) VALUES
+  ('access-test-author', 'Fixture author', 11), ('access-test-granted', 'Fixture reader', 12),
+  ('access-test-other', 'Fixture member', 13), ('access-test-coed', 'Fixture editor', 14),
+  ('access-test-admin', 'Fixture administrator', 15);
+INSERT INTO comments (id, post_id, user_id, content) VALUES
+  (301, 101, 11, 'Ordinary public discussion'), (302, 102, 11, 'Ordinary private discussion'),
+  (303, 103, 11, 'Ordinary selected discussion');
+INSERT INTO `groups` (id,name,display_name,visibility,created_by) VALUES
+  (201,'fixture-team','Fixture Team','private',11), (202,'other-team','Other Team','private',11);
+INSERT INTO group_members (group_id,user_id,added_by) VALUES (201,11,11), (201,12,11);
+INSERT INTO group_messages (id,group_id,sender_id,content) VALUES
+  (401,201,11,'First team message'), (402,201,13,'Message from a former member');
+INSERT INTO group_messages (id,group_id,sender_id,content,is_deleted) VALUES
+  (403,201,11,'Deleted message',1);
+-- Imported histories may contain a reply whose parent was moved to a different group.
+INSERT INTO group_messages (id,group_id,sender_id,content) VALUES (404,202,11,'Earlier meeting');
+INSERT INTO group_messages (id,group_id,sender_id,content,reply_to_id) VALUES
+  (405,201,11,'Legacy reply',404);
+INSERT INTO notifications (user_id,type,title,data) VALUES
+  (12,'mention','Visible team update',JSON_OBJECT('entityType','group_message','entityId',401)),
+  (13,'mention','Old team update',JSON_OBJECT('entityType','group_message','entityId',402)),
+  (13,'mention','Old forum update',JSON_OBJECT('entityType','post','entityId',102)),
+  (13,'mention','Public forum update',JSON_OBJECT('entityType','comment','entityId',301));
+INSERT INTO post_revisions (post_id, revision_number, title, content, edited_by) VALUES
+  (102,1,'First draft','Initial revision',11);
 INSERT INTO quicklinks (title, url, is_active) VALUES ('Docs', 'https://example.com', 1);
 SQL
 set +e
@@ -115,3 +143,6 @@ if [ "$fail" -ne 0 ]; then
   tail -30 "$WORK/server.log"
   exit 1
 fi
+
+# Exercise the actual directory, forum, search and group API responses.
+TEST_PORT=$PORT TEST_JWT_SECRET=$SECRET node --test test/db/content-visibility.js || exit 1

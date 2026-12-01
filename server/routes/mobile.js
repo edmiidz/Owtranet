@@ -10,6 +10,7 @@
  * Mounted at /api/mobile by server.js.
  */
 const express = require('express');
+const { visibleNotificationsWhere } = require('../lib/notificationVisibility');
 const { visiblePostsWhere } = require('../lib/postVisibility');
 const { isPushToken } = require('../lib/push');
 
@@ -52,10 +53,11 @@ module.exports = function createMobileRouter({ db, authenticateToken, baseCurren
   router.use(authenticateToken);
 
   async function counts(userId) {
+    const notifications = visibleNotificationsWhere(userId);
     const vis = visiblePostsWhere('p', userId);
     const [[c]] = await db.query(
       `SELECT
-        (SELECT COUNT(*) FROM notifications WHERE user_id = ? AND is_read = 0) AS unread_notifications,
+        (SELECT COUNT(*) FROM notifications n WHERE n.user_id = ? AND n.is_read = 0 AND ${notifications.sql}) AS unread_notifications,
         (SELECT COUNT(*) FROM direct_messages WHERE recipient_id = ? AND is_read = 0 AND deleted_at IS NULL) AS unread_messages,
         (SELECT COUNT(*) FROM group_messages gmsg
            JOIN group_members gmem ON gmem.group_id = gmsg.group_id AND gmem.user_id = ?
@@ -68,7 +70,7 @@ module.exports = function createMobileRouter({ db, authenticateToken, baseCurren
         (SELECT COUNT(*) FROM radio_segments s JOIN posts p ON p.id = s.post_id
            LEFT JOIN radio_listens rl ON rl.segment_id = s.id AND rl.user_id = ?
            WHERE s.status = 'ready' AND rl.id IS NULL AND p.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY) AND ${vis.sql}) AS radio_unheard`,
-      [userId, userId, userId, userId, userId, userId, userId, userId, ...vis.params]
+      [userId, ...notifications.params, userId, userId, userId, userId, userId, userId, userId, ...vis.params]
     );
     return {
       unread_notifications: Number(c.unread_notifications) || 0,

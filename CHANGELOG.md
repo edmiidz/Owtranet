@@ -108,6 +108,12 @@ Mobile fixes ship with the next app build.
 
 ### Fixes
 
+- Forum lists, search, profile posts, short links and integration reads respect the
+  viewer's grants and co-editor access. History, comments, mentions and reactions
+  use the post audience. Group replies and edits respect the channel and current
+  membership. Personal contact details, account preferences and profile investment
+  totals are visible to the profile owner and administrators. No migration is needed.
+
 - **"Signed out of the mobile app" no longer swallows emails on instances
   without push.** With *Only when I'm away and signed out of the mobile app*, any
   registered phone stopped the email, even when this server has no FCM / APNs
