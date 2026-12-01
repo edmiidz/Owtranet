@@ -1,4 +1,4 @@
-// Set OWTRANET_SCHEDULED_TEST_SOCKET to a disposable local MySQL 8 socket.
+// Use OWTRANET_SCHEDULED_TEST_SOCKET or OWTRANET_SCHEDULED_TEST_PORT with a disposable MySQL 8 server.
 // The fixture creates and removes its own schema; SMTP is an in-memory stub.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
@@ -6,14 +6,14 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const mysql = require('mysql2/promise');
+const { testDatabaseConfig } = require('../../test/db/scheduledTestDatabase');
 const queue = require('../lib/scheduledEmails');
 
-const socketPath = process.env.OWTRANET_SCHEDULED_TEST_SOCKET;
-test('mailbox and member bindings follow committed MySQL changes', { skip: !socketPath }, async (t) => {
+test('mailbox and member bindings follow committed MySQL changes', { skip: !testDatabaseConfig }, async (t) => {
   const schema = 'owtranet_queue_' + randomUUID().replaceAll('-', '');
-  const admin = await mysql.createConnection({ socketPath, user: 'root' });
+  const admin = await mysql.createConnection(testDatabaseConfig);
   await admin.query('CREATE DATABASE ' + schema);
-  const db = mysql.createPool({ socketPath, user: 'root', database: schema, multipleStatements: true });
+  const db = mysql.createPool({ ...testDatabaseConfig, database: schema, multipleStatements: true });
   t.after(async () => {
     try {
       await db.end();
