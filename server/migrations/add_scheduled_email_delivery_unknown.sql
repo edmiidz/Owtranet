@@ -16,9 +16,14 @@ UPDATE scheduled_emails
   WHERE @legacy_scheduled_email_status
     AND (status = 'sending' OR (status IN ('scheduled','failed') AND attempts > 0));
 
-ALTER TABLE scheduled_emails
-  MODIFY COLUMN status ENUM('scheduled','sending','sent','failed','cancelled','delivery_unknown')
-  NOT NULL DEFAULT 'scheduled';
+-- Preserve any statuses added by later migrations on replay.
+SET @ddl = IF(@legacy_scheduled_email_status,
+  'ALTER TABLE scheduled_emails MODIFY COLUMN status
+   ENUM(''scheduled'',''sending'',''sent'',''failed'',''cancelled'',''delivery_unknown'') NOT NULL DEFAULT ''scheduled''',
+  'DO 0');
+PREPARE stmt FROM @ddl;
+EXECUTE stmt;
+DEALLOCATE PREPARE stmt;
 
 UPDATE scheduled_emails
   SET status = 'delivery_unknown'

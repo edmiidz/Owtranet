@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import MailboxSetupStatus from '../components/MailboxSetupStatus';
+import React, { useState, useEffect, useCallback } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
@@ -48,22 +49,26 @@ const EmailRequestPage: React.FC = () => {
     resolver: zodResolver(emailRequestSchema),
   });
 
-  // Load email requests (all for admins, own for users)
-  useEffect(() => {
-    const loadMyRequests = async () => {
-      try {
-        // Backend already filters based on user role - no need to filter here
-        const requests = await emailRequestsApi.getEmailRequests();
-        setMyRequests(requests);
-      } catch (error) {
-        console.error('Failed to load requests:', error);
-      } finally {
-        setLoadingRequests(false);
+  const userId = user?.id;
+  const loadMyRequests = useCallback(async () => {
+    if (!userId) return;
+    try {
+      const requests = await emailRequestsApi.getEmailRequests();
+      const current = useAuthStore.getState();
+      if (current.user?.id !== userId) return;
+      setMyRequests(requests);
+      const ready = requests.find(r => r.user_id === userId && r.provisioning_state === 'ready');
+      if (ready && ready.requested_email !== current.user.company_email) {
+        current.updateUser({ company_email: ready.requested_email });
       }
-    };
+    } catch {
+      setError('Could not load mailbox requests. Reload the page to retry.');
+    } finally {
+      setLoadingRequests(false);
+    }
+  }, [userId]);
 
-    loadMyRequests();
-  }, [user]);
+  useEffect(() => { loadMyRequests(); }, [loadMyRequests]);
 
   const onSubmit = async (data: EmailRequestFormData) => {
     try {
@@ -84,10 +89,10 @@ const EmailRequestPage: React.FC = () => {
 
       await emailRequestsApi.createEmailRequest(requestData);
       
-      setSuccess('Email request submitted successfully! Admins have been notified and will review your request.');
+      setSuccess('Email request submitted successfully! An administrator can now review it.');
       reset();
       
-      setMyRequests(await emailRequestsApi.getEmailRequests());
+      await loadMyRequests();
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to submit email request. Please try again.');
     } finally {
@@ -151,12 +156,9 @@ const EmailRequestPage: React.FC = () => {
               <li>• Submit a request with a valid @{companyEmailDomain} email address</li>
               <li>• Provide detailed justification for why you need this email</li>
               <li>• Admin review and approval required</li>
-              <li>• You'll receive email confirmation once processed</li>
-              <li>
-                • {externalProvider
-                  ? `Sign-in details for ${externalProvider} follow from an admin after approval`
-                  : 'Contact system administrator for email setup after approval'}
-              </li>
+              <li>• {externalProvider
+                ? `Sign-in details for ${externalProvider} follow from an admin after approval`
+                : 'See your request below for mailbox setup progress and access to Webmail'}</li>
             </ul>
           </div>
         </div>
@@ -232,6 +234,7 @@ const EmailRequestPage: React.FC = () => {
             {user?.role === 'admin' ? 'All Email Requests' : 'My Requests'}
           </h2>
           
+          <button type="button" className="text-sm text-primary-600 mb-3" onClick={loadMyRequests}>Refresh setup status</button>
           {loadingRequests ? (
             <div className="text-center text-gray-500">
               {user?.role === 'admin' ? 'Loading all requests...' : 'Loading your requests...'}
@@ -268,6 +271,7 @@ const EmailRequestPage: React.FC = () => {
                     </span>
                   </div>
                   
+                  <MailboxSetupStatus request={request} own={request.user_id === user?.id} />
                   {request.rejection_reason && (
                     <div className="mt-3 p-3 bg-red-50 border border-red-200 rounded-lg">
                       <p className="text-sm text-red-700">

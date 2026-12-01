@@ -38,7 +38,7 @@ interface ScheduledEmail {
   subject: string;
   text_body: string | null;
   attachments: { filename: string; size?: number }[];
-  status: 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'delivery_unknown';
+  status: 'scheduled' | 'sending' | 'sent' | 'failed' | 'cancelled' | 'delivery_unknown' | 'connection_changed';
   attempts: number;
   last_error: string | null;
   scheduled_at: string;
@@ -91,7 +91,7 @@ const WebmailPage: React.FC = () => {
     }
   };
 
-  const pendingScheduledCount = scheduledEmails.filter(e => e.status !== 'sent' && e.status !== 'cancelled').length;
+  const pendingScheduledCount = scheduledEmails.filter(e => e.status !== 'sent' && e.status !== 'cancelled' && e.status !== 'connection_changed').length;
 
   const showNotice = (message: string) => {
     setNotice(message);
@@ -995,6 +995,7 @@ const WebmailPage: React.FC = () => {
                       sending:   { cls: 'bg-yellow-100 text-yellow-800', icon: <RefreshCw className="h-3 w-3 mr-1 animate-spin" />, label: 'Sending' },
                       sent:      { cls: 'bg-green-100 text-green-800', icon: <CheckCircle className="h-3 w-3 mr-1" />, label: 'Sent' },
                       failed:    { cls: 'bg-red-100 text-red-800', icon: <AlertTriangle className="h-3 w-3 mr-1" />, label: 'Failed' },
+                      connection_changed: { cls: 'bg-gray-100 text-gray-700', icon: <Ban className="h-3 w-3 mr-1" />, label: 'Mailbox access changed' },
                       delivery_unknown: { cls: 'bg-yellow-100 text-yellow-800', icon: <AlertTriangle className="h-3 w-3 mr-1" />, label: 'Delivery unconfirmed' },
                       cancelled: { cls: 'bg-gray-100 text-gray-700', icon: <Ban className="h-3 w-3 mr-1" />, label: 'Cancelled' }
                     }[item.status];
@@ -1026,7 +1027,7 @@ const WebmailPage: React.FC = () => {
                             {item.status === 'failed' && item.last_error && (
                               <p className="text-xs text-red-700 mt-1">Error after {item.attempts} attempt{item.attempts === 1 ? '' : 's'}: {item.last_error}</p>
                             )}
-                            {item.status === 'delivery_unknown' && item.last_error && (
+                            {(item.status === 'delivery_unknown' || item.status === 'connection_changed') && item.last_error && (
                               <p className="text-xs text-yellow-800 mt-1">{item.last_error}</p>
                             )}
                           </div>

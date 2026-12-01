@@ -1051,6 +1051,11 @@ CREATE TABLE `scheduled_emails` (
   `id` int NOT NULL AUTO_INCREMENT,
   `user_id` int NOT NULL,
   `email_account_id` int NOT NULL COMMENT 'server_email_accounts.id the mail is sent from',
+  `bound_mailbox_id` INT DEFAULT NULL,
+  `bound_mailbox_owner_id` INT DEFAULT NULL,
+  `bound_mailbox_ready` TINYINT DEFAULT NULL,
+  `bound_member_id` INT DEFAULT NULL,
+  `bound_provider` VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
   `to_addr` text NOT NULL,
   `cc` text,
   `bcc` text,
@@ -1059,7 +1064,7 @@ CREATE TABLE `scheduled_emails` (
   `html_body` mediumtext,
   `attachments` json DEFAULT NULL COMMENT '[{filename, path, contentType, size}] as saved by multer',
   `scheduled_at` datetime NOT NULL COMMENT 'UTC',
-  `status` enum('scheduled','sending','sent','failed','cancelled','delivery_unknown') NOT NULL DEFAULT 'scheduled',
+  `status` enum('scheduled','sending','sent','failed','cancelled','delivery_unknown','connection_changed') NOT NULL DEFAULT 'scheduled',
   `attempts` tinyint unsigned NOT NULL DEFAULT '0',
   `last_error` text,
   `message_id` varchar(255) DEFAULT NULL,
@@ -1069,6 +1074,8 @@ CREATE TABLE `scheduled_emails` (
   PRIMARY KEY (`id`),
   KEY `idx_scheduled_emails_due` (`status`,`scheduled_at`),
   KEY `idx_scheduled_emails_user` (`user_id`,`status`,`scheduled_at`),
+  CONSTRAINT fk_scheduled_mailbox_ready FOREIGN KEY (bound_mailbox_id, bound_mailbox_owner_id, bound_mailbox_ready) REFERENCES server_email_accounts (id, linked_user_id, connection_readiness) ON UPDATE SET NULL ON DELETE SET NULL,
+  CONSTRAINT fk_scheduled_member_binding FOREIGN KEY (bound_member_id, bound_provider) REFERENCES users (id, active_mail_provider) ON UPDATE SET NULL ON DELETE SET NULL,
   CONSTRAINT `fk_scheduled_emails_user` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='Webmail messages queued for a future send';
 /*!40101 SET character_set_client = @saved_cs_client */;
@@ -1169,6 +1176,23 @@ CREATE TABLE `server_email_accounts` (
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   `email_password_encrypted` text,
+  `mailbox_ready` TINYINT GENERATED ALWAYS AS (
+    server_status = 'active' AND NULLIF(email_password_encrypted, '') IS NOT NULL
+  ) STORED,
+  `service_auth_owner_id` INT NULL,
+  `service_auth_address` VARCHAR(100) NULL,
+  `service_auth_enabled` BOOLEAN NOT NULL DEFAULT FALSE,
+  `routing_state` ENUM('normal','retiring','retired') NOT NULL DEFAULT 'normal',
+  `connection_readiness` TINYINT GENERATED ALWAYS AS (
+      CASE WHEN NOT (server_status <=> 'active') THEN 0
+           WHEN service_auth_owner_id IS NOT NULL THEN
+             IF(service_auth_enabled
+               AND CAST(email_address AS BINARY)=CAST(service_auth_address AS BINARY)
+               AND CAST(server_username AS BINARY)=CAST(service_auth_address AS BINARY),2,0)
+           WHEN NULLIF(email_password_encrypted,'') IS NOT NULL THEN 1 ELSE 0 END
+   ) STORED,
+  UNIQUE KEY uq_mailbox_connection_readiness (id,linked_user_id,connection_readiness),
+  UNIQUE KEY `uq_mailbox_owner` (`id`,`linked_user_id`,`mailbox_ready`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `email_address` (`email_address`),
   KEY `idx_linked_user_id` (`linked_user_id`),
@@ -1392,6 +1416,10 @@ CREATE TABLE `users` (
   `email_last_login` datetime DEFAULT NULL,
   `agent_embed_code` text,
   `hourly_rate` decimal(10,2) DEFAULT NULL COMMENT 'Hourly rate in USD - users with rate >= 100 can view all investments',
+  `active_mail_provider` VARCHAR(20) CHARACTER SET ascii COLLATE ascii_bin GENERATED ALWAYS AS (
+    IF(account_type = 'human' AND role IN ('user','moderator','admin'), COALESCE(email_provider, 'instance_default'), NULL)
+  ) STORED,
+  UNIQUE KEY `uq_member_mail_provider` (`id`,`active_mail_provider`),
   PRIMARY KEY (`id`),
   UNIQUE KEY `email` (`email`),
   UNIQUE KEY `intranet_username` (`intranet_username`),
@@ -1414,6 +1442,22 @@ CREATE TABLE `users` (
 /*!50001 SET character_set_client      = @saved_cs_client */;
 /*!50001 SET character_set_results     = @saved_cs_results */;
 /*!50001 SET collation_connection      = @saved_col_connection */;
+CREATE TABLE IF NOT EXISTS mailbox_provisioning (
+  `request_id` INT PRIMARY KEY,
+  `user_id` INT NOT NULL UNIQUE,
+  `address` VARCHAR(100) NOT NULL UNIQUE,
+  `owner_key` CHAR(36) CHARACTER SET ascii COLLATE ascii_bin NOT NULL UNIQUE,
+  `account_id` INT DEFAULT NULL,
+  `state` ENUM('working','needs_attention','ready') NOT NULL,
+  `step` ENUM('identity','maildir','login','activation','complete') NOT NULL,
+  `last_error` VARCHAR(255) DEFAULT NULL,
+  `updated_at` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  KEY (account_id),
+  FOREIGN KEY (request_id) REFERENCES email_requests(id) ON DELETE CASCADE,
+  FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  FOREIGN KEY (account_id) REFERENCES server_email_accounts(id) ON DELETE SET NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;

@@ -22,6 +22,12 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
   posts still works but no history is kept, and the smoke test's history check fails.
 - `server/migrations/add_agent_comms_review.sql`: lets `ai_agent_replies` record
   channel reviews. Needed only if you turn on the comms review (below).
+- Stop the app and scheduled mail worker. Apply `add_scheduled_email_delivery_unknown.sql`,
+  `bind_scheduled_mail_connections.sql` and `add_mailbox_provisioning.sql` from
+  `server/migrations/`. Older queued messages with unverifiable mailbox ownership
+  require their authors to compose a new message. For self-hosted mail, install
+  the routing helper and configure the service account before restarting.
+  [Mail host setup](docs/EMAIL_SYSTEM_ARCHITECTURE.md#installing-on-a-self-hosted-linux-mail-server)
 
 Optional new settings: `ELEVENLABS_EXTRA_AGENT_IDS` (voice agents to keep in sync with the
 intranet tools), `FIREBASE_ANDROID_APP_ID` / `FIREBASE_TESTER_GROUP` (Android tester
@@ -107,6 +113,12 @@ Mobile fixes ship with the next app build.
   the full date, time and time zone.
 
 ### Fixes
+
+- Scheduled mail retains its original mailbox and member. Losing access
+  permanently invalidates a pending send, including when access returns before
+  the next worker run. Unconfirmed deliveries stay available for review.
+- Self-hosted mailbox setup, repair and retirement coordinate changes to group
+  aliases and mail routing. Administrators can retry interrupted operations.
 
 - **"Signed out of the mobile app" no longer swallows emails on instances
   without push.** With *Only when I'm away and signed out of the mobile app*, any

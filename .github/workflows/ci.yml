@@ -66,3 +66,9 @@ jobs:
           DB_HOST: 127.0.0.1
           DB_USER: root
         run: test/db/access-test.sh
+      - name: Scheduled mail and mailbox lifecycle (fake transport)
+        env:
+          OWTRANET_SCHEDULED_TEST_PORT: 3306
+        run: >-
+          node --test server/test/mailboxLifecycleHttp.test.js
+          server/test/scheduledMailConnection.test.js server/test/scheduledWorkerRestart.test.js
