@@ -145,11 +145,14 @@ test('worker dry-run reads the due list without recovering or submitting rows', 
 test('worker recovery leaves stale sends out of the due list', async (t) => {
   t.mock.method(console, 'log', () => {});
   const db = {
-    async execute(sql) {
-      if (sql.includes('JSON_CONTAINS_PATH')) return [[]];
-      if (sql.includes("SET status = 'connection_changed'")) return [{ affectedRows: 0 }];
-      assert.match(sql, /SET status = 'delivery_unknown'/);
-      assert.match(sql, /WHERE status = 'sending' AND updated_at/);
+    async execute(sql, params) {
+      if (sql.startsWith('SELECT')) {
+        return [sql.includes("status = 'sending'") ? [{ id: 37 }] : []];
+      }
+      assert.match(sql, /FORCE INDEX \(PRIMARY\)/);
+      assert.match(sql, /WHERE id IN \(\?\) AND status = 'sending' AND updated_at/);
+      assert.equal(params[0], 'delivery_unknown');
+      assert.equal(params[2], 37);
       return [{ affectedRows: 1 }];
     },
     async query(sql) {

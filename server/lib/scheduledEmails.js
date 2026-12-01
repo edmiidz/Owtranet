@@ -164,28 +164,43 @@ async function findDue(db, limit = 20) {
   return rows.map(r => r.id);
 }
 
+// Discover candidates without write locks. Acquire the primary row lock before
+// updating the status index, in the same order as the sender recording delivery.
+// Recheck the predicate under that lock because a candidate may have finished.
+async function markQueueRows(db, status, reason, predicate, values, bounded = false) {
+  const [rows] = await db.execute(
+    `SELECT id FROM scheduled_emails WHERE ${predicate} ORDER BY id${bounded ? ' LIMIT 100' : ''}`,
+    values
+  );
+  let affected = 0;
+  for (let start = 0; start < rows.length; start += 100) {
+    const ids = rows.slice(start, start + 100).map(row => row.id);
+    const placeholders = ids.map(() => '?').join(',');
+    const [result] = await db.execute(
+      `UPDATE scheduled_emails FORCE INDEX (PRIMARY) SET status = ?, last_error = ?
+        WHERE id IN (${placeholders}) AND ${predicate} ORDER BY id`,
+      [status, reason, ...ids, ...values]
+    );
+    affected += result.affectedRows;
+  }
+  return affected;
+}
+
 /** A stale attempt may already have reached SMTP, including attempts from older workers. */
 async function markStaleDeliveryUnknown(db) {
-  const [r] = await db.execute(
-    `UPDATE scheduled_emails SET status = 'delivery_unknown', last_error = ?
-      WHERE status = 'sending' AND updated_at < CURRENT_TIMESTAMP - INTERVAL ? MINUTE`,
-    ['Sending stopped before delivery was recorded. Verify delivery before sending again.', STALE_SENDING_MINUTES]
-  );
-  return r.affectedRows;
+  return markQueueRows(db, 'delivery_unknown',
+    'Sending stopped before delivery was recorded. Verify delivery before sending again.',
+    "status = 'sending' AND updated_at < CURRENT_TIMESTAMP - INTERVAL ? MINUTE", [STALE_SENDING_MINUTES]);
 }
 
 // The foreign keys clear immediately on revocation. Persist the visible state
 // even for far-future messages and failed sends that will never become due.
 async function markChangedConnections(db) {
-  const [r] = await db.execute(
-    `UPDATE scheduled_emails SET status = 'connection_changed', last_error = ?
-      WHERE status IN ('scheduled','failed')
-        AND (bound_member_id IS NULL OR bound_mailbox_id IS NULL
-             OR (bound_provider = 'instance_default' AND ? <> 'self_hosted'))
-      LIMIT 100`,
-    [CONNECTION_CHANGED, DEFAULT_EMAIL_PROVIDER]
-  );
-  return r.affectedRows;
+  return markQueueRows(db, 'connection_changed', CONNECTION_CHANGED,
+    `status IN ('scheduled','failed')
+      AND (bound_member_id IS NULL OR bound_mailbox_id IS NULL
+           OR (bound_provider = 'instance_default' AND ? <> 'self_hosted'))`,
+    [DEFAULT_EMAIL_PROVIDER], true);
 }
 
 // Nodemailer can report a timeout or a disconnect as CONN even after DATA.
