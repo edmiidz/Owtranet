@@ -17,6 +17,7 @@
  *
  * Env: SCHEDULED_EMAIL_INTERVAL_SECS (default 30), plus the DB_* vars from .env.
  */
+const { mailFailureCode } = require('../lib/mailDiagnostics');
 const path = require('path');
 const mysql = require('mysql2/promise');
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
@@ -53,9 +54,9 @@ async function runOnce(db, emailManager, { apply = APPLY } = {}) {
 
   if (!apply) {
     const [rows] = await db.query(
-      `SELECT id, user_id, to_addr, subject, scheduled_at, attempts FROM scheduled_emails WHERE id IN (${due.map(Number).join(',')})`
+      `SELECT id, scheduled_at, attempts FROM scheduled_emails WHERE id IN (${due.map(Number).join(',')})`
     );
-    for (const r of rows) log(`  would send #${r.id} to ${r.to_addr} "${r.subject}" (due ${r.scheduled_at}, attempts ${r.attempts})`);
+    for (const r of rows) log(`  would send #${r.id} (due ${r.scheduled_at}, attempts ${r.attempts})`);
     return rows.length;
   }
 
@@ -63,8 +64,8 @@ async function runOnce(db, emailManager, { apply = APPLY } = {}) {
   for (const id of due) {
     if (!(await sched.claim(db, id))) continue; // someone else got it (send-now from the API, or a second worker)
     const r = await sched.sendClaimed(db, emailManager, id);
-    if (r.outcome === 'sent') { sent++; log(`  sent #${id} (${r.messageId || 'no message id'})`); }
-    else log(`  #${id} ${r.outcome}: ${r.error}`);
+    if (r.outcome === 'sent') { sent++; log(`  sent #${id}`); }
+    else log(`  #${id} ${r.outcome}`);
   }
   return sent;
 }
@@ -78,11 +79,11 @@ async function main() {
   process.on('SIGINT', stop); process.on('SIGTERM', stop);
   try {
     do {
-      try { await runOnce(db, emailManager); } catch (err) { console.error('[scheduled-mail] pass error:', err.message); }
+      try { await runOnce(db, emailManager); } catch (err) { console.error('[scheduled-mail] pass error:', mailFailureCode(err)); }
       if (DAEMON && !stopping) await sleep(INTERVAL * 1000);
     } while (DAEMON && !stopping);
   } finally { await db.end(); }
 }
 
-if (require.main === module) main().catch(err => { console.error('Fatal:', err); process.exit(1); });
+if (require.main === module) main().catch(err => { console.error('Fatal:', mailFailureCode(err)); process.exit(1); });
 module.exports = { runOnce };
