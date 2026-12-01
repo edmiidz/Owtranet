@@ -95,6 +95,8 @@ Mobile fixes ship with the next app build.
 
 ### Changes
 
+- Webmail submission and scheduled-worker diagnostics now record delivery outcomes and categorized errors. Sign-in and invitation mail diagnostics omit the codes and links used by recipients.
+
 - **Work reports are documented as a public API.** Owtranet doesn't track
   anyone's work by itself; an instance that wants sweat-equity reports submits
   them with `POST /api/v1/deliverables`. docs/WEBHOOK_API.md "Work reports"

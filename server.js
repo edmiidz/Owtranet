@@ -1,3 +1,4 @@
+const { mailFailureCode } = require('./server/lib/mailDiagnostics');
 const express = require('express');
 const cors = require('cors');
 const mysql = require('mysql2/promise');
@@ -313,10 +314,6 @@ async function sendEmail(to, subject, text, html) {
     }
   }
 
-  console.log('=== SENDING EMAIL ===');
-  console.log('To:', to);
-  console.log('Subject:', subject);
-
   // Get admin BCC setting from database
   let adminBcc = null;
   try {
@@ -326,7 +323,6 @@ async function sendEmail(to, subject, text, html) {
     );
     if (bccSettings.length > 0 && bccSettings[0].setting_value.trim()) {
       adminBcc = bccSettings[0].setting_value.trim();
-      console.log('Admin BCC enabled:', adminBcc);
     }
   } catch (error) {
     console.log('Could not retrieve BCC setting, proceeding without BCC');
@@ -362,10 +358,10 @@ async function sendEmail(to, subject, text, html) {
     }
 
     await transporter.sendMail(mailOptions);
-    console.log(`✅ Email sent successfully via local SMTP to ${to}${adminBcc ? ' (BCC: ' + adminBcc + ')' : ''}`);
+    console.log('Notification submitted via local SMTP');
     return;
   } catch (localSmtpError) {
-    console.error('❌ Local SMTP failed:', localSmtpError.message);
+    console.error('Local SMTP failed:', mailFailureCode(localSmtpError));
     // Continue to fallback options
   }
 
@@ -396,10 +392,10 @@ async function sendEmail(to, subject, text, html) {
       }
 
       await transporter.sendMail(mailOptions);
-      console.log(`✅ Email sent successfully via AWS SES SMTP to ${to}${adminBcc ? ' (BCC: ' + adminBcc + ')' : ''}`);
+      console.log('Notification submitted via SES SMTP');
       return;
     } catch (sesError) {
-      console.error('❌ AWS SES SMTP failed:', sesError.message);
+      console.error('SES SMTP failed:', mailFailureCode(sesError));
       // Continue to fallback options if available
     }
   }
@@ -1290,7 +1286,7 @@ ${SITE_NAME} Security System`;
 
     try {
       await sendEmail(email, emailSubject, emailText, emailHtml);
-      console.log(`Email login link sent to ${email} with OTP: ${otpCode}`);
+      console.log('Sign-in email submitted');
     } catch (emailError) {
       console.error('Failed to send email login link:', emailError);
       return res.status(500).json({ error: 'Failed to send email. Please try again.' });
@@ -1685,17 +1681,9 @@ app.post('/api/invites', authenticateToken, requireAdmin, [
     
     const inviteUrl = `${process.env.BASE_URL}/register?invite=${inviteCode}`;
     
-    console.log('=== CHECKING EMAIL CONDITION ===');
-    console.log('email parameter:', email);
-    console.log('email type:', typeof email);
-    console.log('email truthiness:', !!email);
-    
     // Send email invitation if email is provided
     let emailSent = false;
     if (email) {
-      console.log('=== ABOUT TO SEND INVITATION EMAIL ===');
-      console.log('Email:', email);
-      console.log('Name:', name);
       try {
         const adminName = req.user.name || 'Admin';
         const inviteeName = name || email;
@@ -1760,7 +1748,7 @@ ${SITE_TEAM}
         
         await sendEmail(email, emailSubject, emailText, emailHtml);
         emailSent = true;
-        console.log(`Invitation email sent to ${email} for invite code ${inviteCode}`);
+        console.log('Invitation email submitted');
       } catch (emailError) {
         console.error('Failed to send invitation email:', emailError);
         // Don't fail the invite creation if email fails
@@ -1803,10 +1791,6 @@ app.get('/api/invites', authenticateToken, requireAdmin, async (req, res) => {
 
 // Resend invite email (admin only)
 app.post('/api/invites/:id/resend', authenticateToken, requireAdmin, async (req, res) => {
-  console.log('=== RESEND ENDPOINT HIT ===');
-  console.log(`Request params:`, req.params);
-  console.log(`User:`, req.user);
-  
   try {
     const { id } = req.params;
     console.log(`Resend request for invite ID: ${id}`);
@@ -1828,7 +1812,6 @@ app.post('/api/invites/:id/resend', authenticateToken, requireAdmin, async (req,
     }
     
     const invite = invites[0];
-    console.log(`Invite details:`, invite);
     
     if (!invite.email) {
       console.log('No email associated with invite');
@@ -1853,13 +1836,12 @@ app.post('/api/invites/:id/resend', authenticateToken, requireAdmin, async (req,
       const emailText = `Hi ${inviteeName}, this is a reminder from ${adminName}. Visit: ${inviteUrl}`;
       const emailHtml = `<p>Hi <strong>${inviteeName}</strong>, this is a reminder from <strong>${adminName}</strong>. <a href="${inviteUrl}">Click here to join</a></p>`;
       
-      console.log(`Sending email to: ${invite.email}`);
       await sendEmail(invite.email, emailSubject, emailText, emailHtml);
-      console.log(`SUCCESS: Email sent to ${invite.email}`);
+      console.log('Invitation reminder submitted');
       
       res.json({ message: 'Invitation email resent successfully!' });
     } catch (emailError) {
-      console.error('EMAIL ERROR:', emailError);
+      console.error('Invitation reminder failed:', mailFailureCode(emailError));
       res.status(500).json({ error: 'Failed to resend invitation email' });
     }
   } catch (error) {
@@ -2973,7 +2955,7 @@ ${SITE_TEAM}`;
         console.log(`Email delivery validated successfully - ${deliveredCount} message(s) delivered`);
         creationLog.push(`✓ Email delivery validated successfully - ${deliveredCount} message(s) delivered`);
         
-        console.log(`Email account ${requestedEmail} created and validated successfully with password ${tempPassword}`);
+        console.log('Email account creation validated');
         creationLog.push(`✓ Email account ${requestedEmail} created and validated successfully`);
 
         // Create Nextcloud/CalDAV account with the same password
@@ -11363,7 +11345,7 @@ app.post('/api/webmail/compose', authenticateToken, (req, res, next) => {
         size: file.size || 0
       })) : [];
     } catch (attachmentError) {
-      console.error('Error processing attachments:', attachmentError);
+      console.error('Error processing attachments:', mailFailureCode(attachmentError));
       return res.status(400).json({ error: 'Invalid attachment data' });
     }
 
@@ -11422,19 +11404,13 @@ app.post('/api/webmail/compose', authenticateToken, (req, res, next) => {
     });
 
   } catch (error) {
-    console.error('Error sending email via webmail:', error);
-    console.error('Error stack:', error.stack);
-    console.error('Error details:', {
-      message: error.message,
-      code: error.code,
-      name: error.name
-    });
-    
+    console.error('Webmail submission failed:', mailFailureCode(error));
+
     // Ensure we always return JSON, never HTML
     try {
       res.status(500).json({ 
         error: 'Failed to send email', 
-        details: error.message,
+        details: mailFailureCode(error),
         timestamp: new Date().toISOString()
       });
     } catch (responseError) {

@@ -1,3 +1,4 @@
+const { mailFailureCode } = require('./server/lib/mailDiagnostics');
 const crypto = require('crypto');
 const Imap = require('imap');
 const { simpleParser } = require('mailparser');
@@ -563,12 +564,6 @@ class EmailManager {
   async sendEmail(emailConfig, emailData) {
     const { to, cc, bcc, subject, text, html, attachments } = emailData;
 
-    console.log('=== EMAIL MANAGER SENDING EMAIL ===');
-    console.log('emailData received:', emailData);
-    console.log('to:', to);
-    console.log('cc:', cc);
-    console.log('bcc:', bcc);
-
     try {
       const transporter = this.createSmtpConnection(emailConfig);
 
@@ -583,17 +578,14 @@ class EmailManager {
         attachments
       };
 
-      console.log('mailOptions being sent to SMTP:', mailOptions);
-
       const result = await transporter.sendMail(mailOptions);
-      console.log(`Email sent successfully: ${result.messageId}`);
-      console.log('SMTP result:', result);
+      console.log('SMTP submission accepted');
 
       // Save sent email to Sent folder
       try {
         await this.saveSentEmail(emailConfig, mailOptions, result.messageId);
       } catch (saveError) {
-        console.error('Failed to save sent email:', saveError);
+        console.error('Failed to save sent email:', mailFailureCode(saveError));
         // Don't fail the send if saving to Sent folder fails
       }
 
@@ -601,7 +593,7 @@ class EmailManager {
       try {
         await this.logSentEmail(emailConfig, mailOptions);
       } catch (logError) {
-        console.error('Failed to log sent email to database:', logError);
+        console.error('Failed to log sent email to database:', mailFailureCode(logError));
         // Don't fail the send if logging fails
       }
 
@@ -612,7 +604,7 @@ class EmailManager {
         rejected: result.rejected
       };
     } catch (error) {
-      console.error('Error sending email:', error);
+      console.error('Error sending email:', mailFailureCode(error));
       throw error;
     }
   }
@@ -648,7 +640,7 @@ class EmailManager {
 
       console.log('Sent email logged to database for work tracking');
     } catch (error) {
-      console.error('Error logging sent email:', error);
+      console.error('Error logging sent email:', mailFailureCode(error));
       throw error;
     } finally {
       if (connection) {
@@ -694,7 +686,7 @@ class EmailManager {
         console.warn('Could not save to Sent folder, but email was sent successfully');
         return true;
       }
-      console.error('Error saving sent email:', error);
+      console.error('Error saving sent email:', mailFailureCode(error));
       throw error;
     }
   }
