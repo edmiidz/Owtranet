@@ -9,6 +9,15 @@ upgrade needs. To upgrade any instance from any earlier version, follow
 
 ### Upgrade steps
 
+- Apply `add_session_versions.sql` and `add_email_login_challenges.sql` before
+  restarting the app. Update web and mobile clients together. Members must sign
+  in again and request fresh login or reset links. The updated mobile client
+  uses a challenge identifier for email codes. Rebuild older mobile clients.
+- Sites using CRM identity handoff configure `CRM_CALLBACK_URL` and a separate
+  `CRM_JWT_SECRET` and update the receiver as described in the README. Hosted
+  Webmail MCP installations need the mailbox-scoped worker upgrade before
+  enabling these session changes.
+
 Apply these migrations **before** deploying the new server. `node scripts/check-schema.js`
 names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 
@@ -107,6 +116,11 @@ Mobile fixes ship with the next app build.
   the full date, time and time zone.
 
 ### Fixes
+
+- Workspace sessions recheck current account membership and version. Email
+  login links and codes share a single use and an attempt limit, and login and
+  reset mail omit the administrative BCC. Linked mailbox and calendar password
+  synchronization uses dedicated subprocess arguments and credential inputs.
 
 - **"Signed out of the mobile app" no longer swallows emails on instances
   without push.** With *Only when I'm away and signed out of the mobile app*, any

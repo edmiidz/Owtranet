@@ -20,7 +20,7 @@ export default function LoginScreen() {
   const [showWorkspace, setShowWorkspace] = useState(adding || !workspaceUrl);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [otpMode, setOtpMode] = useState(false);
+  const [challengeId, setChallengeId] = useState<string | null>(null);
   const [otp, setOtp] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -66,16 +66,19 @@ export default function LoginScreen() {
     try {
       if (!(await applyWorkspace())) return;
       const r = await authApi.requestEmailLogin(email.trim());
-      setOtpMode(true);
-      Alert.alert('Check your email', r.message || 'We sent you a one-time code.');
+      setChallengeId(r.showOtp ? r.challengeId || null : null);
+      setOtp('');
+      const message = r.showOtp && !r.challengeId ? 'Open the login link in your email or sign in here with your password.' : r.message;
+      Alert.alert('Check your email', message || 'We sent you a one-time code.');
     } catch (e) { Alert.alert('Could not send code', errorMessage(e)); }
     finally { setBusy(false); }
   }
 
   async function onVerifyOtp() {
+    if (!challengeId || !/^\d{6}$/.test(otp)) return;
     setBusy(true);
     try {
-      const res = await authApi.verifyOtp(otp.trim());
+      const res = await authApi.verifyOtp(challengeId, otp);
       await login(res.token, res.user);
       router.replace(res.user.role === 'pending_agreement' ? '/agreement' : '/(app)/(tabs)');
     } catch (e) { Alert.alert('Invalid code', errorMessage(e)); }
@@ -93,10 +96,10 @@ export default function LoginScreen() {
       </View>
 
       <Card>
-        {showWorkspace ? (
+        {showWorkspace && !challengeId ? (
           <Input label="Community address" value={url} onChangeText={setUrl} autoCapitalize="none" autoCorrect={false} keyboardType="url" placeholder="intranet.yourcompany.com" />
         ) : null}
-        {!otpMode ? (
+        {!challengeId ? (
           <>
             <Input label="Email or username" value={email} onChangeText={setEmail} autoCapitalize="none" autoCorrect={false} keyboardType="email-address" textContentType="username" />
             <Input label="Password" value={password} onChangeText={setPassword} secureTextEntry textContentType="password" onSubmitEditing={onLogin} />
@@ -106,13 +109,13 @@ export default function LoginScreen() {
         ) : (
           <>
             <P muted style={{ marginBottom: 10 }}>Enter the code we emailed to {email}.</P>
-            <Input label="One-time code" value={otp} onChangeText={setOtp} keyboardType="number-pad" autoFocus />
-            <Button title="Verify" onPress={onVerifyOtp} loading={busy} />
-            <Button title="Back to password" variant="ghost" onPress={() => setOtpMode(false)} style={{ marginTop: 6 }} />
+            <Input label="One-time code" value={otp} onChangeText={setOtp} keyboardType="number-pad" maxLength={6} textContentType="oneTimeCode" autoFocus />
+            <Button title="Verify" onPress={onVerifyOtp} loading={busy} disabled={!/^\d{6}$/.test(otp)} />
+            <Button title="Back to password" variant="ghost" onPress={() => setChallengeId(null)} disabled={busy} style={{ marginTop: 6 }} />
           </>
         )}
       </Card>
-      <Button title={showWorkspace ? 'Hide community address' : 'Change community'} variant="ghost" icon="globe-outline" onPress={() => setShowWorkspace(v => !v)} />
+      <Button title={showWorkspace ? 'Hide community address' : 'Change community'} variant="ghost" icon="globe-outline" onPress={() => setShowWorkspace(v => !v)} disabled={!!challengeId || busy} />
       {adding ? <Button title="Cancel" variant="ghost" icon="arrow-back-outline" onPress={() => { cancelAddAccount(); }} disabled={busy} /> : null}
       <Text style={{ color: t.muted, textAlign: 'center', fontSize: 12, marginTop: 20 }}>Accounts are created by invitation on the web intranet.</Text>
     </Screen>

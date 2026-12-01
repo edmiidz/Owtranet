@@ -61,7 +61,7 @@ for _ in $(seq 1 80); do
   sleep 0.25
 done
 
-token() { node -e "console.log(require('jsonwebtoken').sign({userId:$1,email:'$2',role:'user',intranet_username:'$3'},process.argv[1]))" "$SECRET"; }
+token() { JWT_SECRET="$SECRET" node -e 'console.log(require("./server/lib/sessionAuth").signSession({id:Number(process.argv[1]),email:process.argv[2],github_username:process.argv[3],session_version:1}, "5m"))' "$1" "$2" "$3"; }
 AUTHOR=$(token 11 author@example.com author)
 GRANTED=$(token 12 granted@example.com granted)
 OTHER=$(token 13 other@example.com other)
@@ -83,7 +83,7 @@ expect() { # expect <label> <status> <path> [token]
 echo "== Member profiles"
 expect "profile, signed out"            401 /api/users/author
 expect "profile by id, signed out"      401 /api/users/id:11
-expect "profile, invalid token"         403 /api/users/author not-a-token
+expect "profile, invalid token"         401 /api/users/author not-a-token
 expect "profile, signed in"             200 /api/users/author "$OTHER"
 expect "profile by id, signed in"       200 /api/users/id:11 "$OTHER"
 expect "member search, signed in"       200 "/api/users/search?q=Auth" "$OTHER"

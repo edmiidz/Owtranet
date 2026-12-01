@@ -166,6 +166,21 @@ Suggested location: `/etc/dovecot/dovecot-sql-intranet.conf.ext`
 `MAIL_SMTP_PASSWORD`. The per-user encrypted password stored in
 `server_email_accounts` is not yet used for IMAP.
 
+### Linked-account password changes
+
+Profile password changes and resets still attempt to synchronize linked legacy
+mail and Nextcloud accounts. The mail helper passes a single password record
+through standard input. The calendar helper runs Nextcloud's
+[`user:resetpassword --password-from-env`](https://docs.nextcloud.com/server/stable/admin_manual/occ_users.html#user-resetpassword)
+as the web server user and requests preservation of `OC_PASS` only.
+
+On deployments using this flow, verify that the app service account can run
+the required commands noninteractively and that sudoers permits `OC_PASS` for
+the Nextcloud command. Ensure sudo I/O policy keeps the mail command's
+standard input out of its logs. If synchronization fails, the intranet
+password change still succeeds and the confirmation reports only successful
+linked-account updates.
+
 ## Scheduled mail with unconfirmed delivery
 
 The Scheduled tab marks a message **Delivery unconfirmed** when Owtranet loses

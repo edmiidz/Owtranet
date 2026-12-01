@@ -57,31 +57,12 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Check if this is an agreement requirement error
-    if (error.response?.status === 403 && error.response?.data?.requiresAgreement) {
-      // Don't logout for agreement requirement errors
-      // The AgreementPage component will handle this
-      return Promise.reject(error);
-    }
-
-    // A 403 marked keepSession means "you can't see this resource" (e.g. a post's
-    // version history), not "your session is invalid": let the page show it.
-    if (error.response?.status === 403 && error.response?.data?.keepSession) {
-      return Promise.reject(error);
-    }
-
-    // Don't redirect if we're already on the login page or if this is a login attempt
-    const isLoginPage = window.location.pathname === '/login';
-    const isLoginEndpoint = error.config?.url?.includes('/auth/login');
-    const isAuthEndpoint = error.config?.url?.startsWith('/auth/');
-
-    // Handle other auth errors - but not for login attempts or when already on login page
-    if (error.response?.status === 401 || error.response?.status === 403) {
-      // Only logout and redirect if we're not on the login page and it's not a login/auth attempt
-      if (!isLoginPage && !isLoginEndpoint && !isAuthEndpoint) {
-        useAuthStore.getState().logout();
-        window.location.href = '/login';
-      }
+    const { token, logout } = useAuthStore.getState();
+    // A late response to an older request must not clear a newer login.
+    if (error.response?.status === 401 && error.response?.data?.code === 'SESSION_INVALID' &&
+        token && error.config?.headers?.Authorization === `Bearer ${token}`) {
+      logout();
+      if (window.location.pathname !== '/login') window.location.href = '/login';
     }
     return Promise.reject(error);
   }
@@ -89,6 +70,11 @@ api.interceptors.response.use(
 
 // Auth API
 export const authApi = {
+  crmToken: async (returnUrl: string): Promise<{ redirectUrl: string }> => {
+    const response = await api.get('/auth/crm-token', { params: { return_url: returnUrl } });
+    return response.data;
+  },
+
   login: async (email: string, password: string): Promise<AuthResponse> => {
     const response = await api.post('/auth/login', { email, password });
     return response.data;
@@ -118,12 +104,12 @@ export const authApi = {
     return response.data;
   },
 
-  requestEmailLogin: async (email: string): Promise<{ message: string; showOtp: boolean; expiresIn: number }> => {
+  requestEmailLogin: async (email: string): Promise<{ message: string; showOtp: boolean; challengeId?: string; expiresIn: number }> => {
     const response = await api.post('/auth/email-login', { email });
     return response.data;
   },
 
-  verifyEmailToken: async (tokenOrOtp: { token?: string; otp?: string }): Promise<AuthResponse> => {
+  verifyEmailToken: async (tokenOrOtp: { token: string } | { challengeId: string; otp: string }): Promise<AuthResponse> => {
     const response = await api.post('/auth/verify-email-token', tokenOrOtp);
     return response.data;
   },

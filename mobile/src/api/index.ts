@@ -7,8 +7,8 @@ import type {
 
 export const authApi = {
   login: (email: string, password: string) => api.post<{ token: string; user: User }>('/auth/login', { email, password }).then(r => r.data),
-  requestEmailLogin: (email: string) => api.post<{ message: string; showOtp: boolean }>('/auth/email-login', { email }).then(r => r.data),
-  verifyOtp: (otp: string) => api.post<{ token: string; user: User }>('/auth/verify-email-token', { otp }).then(r => r.data),
+  requestEmailLogin: (email: string) => api.post<{ message: string; showOtp: boolean; challengeId?: string }>('/auth/email-login', { email }).then(r => r.data),
+  verifyOtp: (challengeId: string, otp: string) => api.post<{ token: string; user: User }>('/auth/verify-email-token', { challengeId, otp }).then(r => r.data),
   forgotPassword: (email: string) => api.post('/auth/forgot-password', { email }).then(r => r.data),
 };
 

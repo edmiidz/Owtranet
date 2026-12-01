@@ -70,13 +70,9 @@ JWT_SECRET=$(env_get JWT_SECRET); export JWT_SECRET
 DB_HOST="${DB_HOST:-127.0.0.1}"; DB_PORT="${DB_PORT:-3306}"
 
 # Admin identity: lowest-id admin that can actually log in.
-ADMIN_ID=$(mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASSWORD" "$DB_NAME" -N -e \
-  "SELECT id FROM users WHERE role='admin' AND password_hash IS NOT NULL ORDER BY id LIMIT 1" 2>/dev/null)
-if [ -z "$ADMIN_ID" ]; then
-  ADMIN_ID=$(mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASSWORD" "$DB_NAME" -N -e \
-    "SELECT id FROM users WHERE role='admin' ORDER BY id LIMIT 1" 2>/dev/null)
-fi
-if [ -z "$ADMIN_ID" ]; then echo "❌ no admin user found in $DB_NAME"; exit 1; fi
+read -r ADMIN_ID SESSION_VERSION < <(mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASSWORD" "$DB_NAME" -N -e \
+  "SELECT id, session_version FROM users WHERE role='admin' AND account_type='human' ORDER BY id LIMIT 1")
+if [ -z "$ADMIN_ID" ] || [ -z "$SESSION_VERSION" ]; then echo "❌ no current admin session available"; exit 1; fi
 
 # Post version history needs a real post id, so it can't sit in the static list
 # above (a fresh instance has no posts). Check the newest post's history; a 500
@@ -88,10 +84,9 @@ if [ -n "$LATEST_POST_ID" ]; then
 fi
 
 TOKEN=$(node -e '
-  const jwt = require("jsonwebtoken");
-  console.log(jwt.sign({ userId: Number(process.argv[1]), email: "smoke@test", role: "admin" },
-    process.env.JWT_SECRET, { expiresIn: "2m" }));
-' "$ADMIN_ID")
+  const { signSession } = require("./server/lib/sessionAuth");
+  console.log(signSession({ id: Number(process.argv[1]), session_version: Number(process.argv[2]) }, "2m"));
+' "$ADMIN_ID" "$SESSION_VERSION") || exit 1
 
 # Wait for the app to accept connections (PM2 restart just happened).
 for i in $(seq 1 15); do

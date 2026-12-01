@@ -408,9 +408,12 @@ CREATE TABLE `email_account_logs` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `email_auth_tokens` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `session_version` int unsigned NOT NULL DEFAULT 0,
   `user_id` int NOT NULL,
   `token_hash` varchar(255) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-  `otp_code` varchar(6) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+  `challenge_id` char(32) CHARACTER SET ascii COLLATE ascii_bin DEFAULT NULL,
+  `otp_digest` binary(32) DEFAULT NULL,
+  `attempts_remaining` tinyint unsigned NOT NULL DEFAULT 5,
   `expires_at` datetime NOT NULL,
   `used_at` datetime DEFAULT NULL,
   `ip_address` varchar(45) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL,
@@ -418,7 +421,7 @@ CREATE TABLE `email_auth_tokens` (
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   KEY `idx_token_hash` (`token_hash`),
-  KEY `idx_otp_code` (`otp_code`),
+  UNIQUE KEY `uq_email_challenge` (`challenge_id`),
   KEY `idx_expires_at` (`expires_at`),
   KEY `idx_user_id` (`user_id`),
   CONSTRAINT `email_auth_tokens_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
@@ -870,6 +873,7 @@ CREATE TABLE `notifications` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `password_reset_tokens` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `session_version` int unsigned NOT NULL DEFAULT 0,
   `user_id` int NOT NULL,
   `token_hash` varchar(255) NOT NULL,
   `expires_at` datetime NOT NULL,
@@ -1356,6 +1360,7 @@ CREATE TABLE `user_payroll_details` (
 /*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `users` (
   `id` int NOT NULL AUTO_INCREMENT,
+  `session_version` int unsigned NOT NULL DEFAULT 1,
   `email` varchar(255) NOT NULL,
   `other_emails` text COMMENT 'Comma-separated list of additional email addresses for receipt matching',
   `email_verified` tinyint(1) DEFAULT '0',

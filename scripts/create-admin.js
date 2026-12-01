@@ -54,7 +54,7 @@ function askHidden(question) {
     const hash = await bcrypt.hash(password, 10);
     const [existing] = await db.execute('SELECT id FROM users WHERE email = ?', [email]);
     if (existing.length) {
-      await db.execute("UPDATE users SET role = 'admin', password = ? WHERE id = ?", [hash, existing[0].id]);
+      await db.execute("UPDATE users SET role = 'admin', password = ?, session_version = session_version + 1 WHERE id = ?", [hash, existing[0].id]);
       console.log(`Promoted existing user #${existing[0].id} (${email}) to admin.`);
     } else {
       const [r] = await db.execute(

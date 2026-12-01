@@ -2,6 +2,7 @@ import React from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { useAuthStore } from './stores/authStore';
 import { useBrandingStore } from './stores/brandingStore';
+import { authApi } from './utils/api';
 import { usesSelfHostedMail } from './utils/emailProvider';
 
 // Import components (we'll create these)
@@ -47,20 +48,21 @@ interface ProtectedRouteProps {
   requiredRole?: 'admin' | 'moderator';
 }
 
+function CrmReturn({ returnUrl }: { returnUrl: string }) {
+  const [failed, setFailed] = React.useState(false);
+  React.useEffect(() => {
+    let active = true;
+    authApi.crmToken(returnUrl).then(({ redirectUrl }) => {
+      if (active) window.location.replace(redirectUrl);
+    }).catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [returnUrl]);
+  return failed ? <p>CRM sign-in is unavailable. <a href="/dashboard">Return to workspace</a></p> : <p>Signing in to CRM…</p>;
+}
+
 const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRole }) => {
-  const { isAuthenticated, user, token } = useAuthStore();
-
-  // IMPORTANT: Check for CRM return FIRST before any other redirects
-  const params = new URLSearchParams(window.location.search);
-  const crmReturn = params.get('crm_return');
-
-  if (crmReturn && isAuthenticated && token) {
-    // Redirect back to CRM with token immediately
-    const returnUrl = decodeURIComponent(crmReturn);
-    const separator = returnUrl.includes('?') ? '&' : '?';
-    window.location.href = `${returnUrl}${separator}token=${token}`;
-    return null; // Don't render anything while redirecting
-  }
+  const { isAuthenticated, user } = useAuthStore();
+  const crmReturn = new URLSearchParams(window.location.search).get('crm_return');
 
   if (!isAuthenticated) {
     // Store the current location for redirect after login
@@ -79,6 +81,8 @@ const ProtectedRoute: React.FC<ProtectedRouteProps> = ({ children, requiredRole 
     // Instead of showing inline message, redirect to agreement page
     return <Navigate to="/agreement" replace />;
   }
+
+  if (crmReturn) return <CrmReturn returnUrl={crmReturn} />;
 
   if (requiredRole && user?.role !== requiredRole && user?.role !== 'admin') {
     return <Navigate to="/dashboard" replace />;

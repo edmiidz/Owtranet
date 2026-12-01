@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link, useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -7,6 +7,7 @@ import { Mail, Lock, Key, ArrowRight, AlertCircle, CheckCircle } from 'lucide-re
 import { useAuthStore } from '../stores/authStore';
 import { useBrandingStore } from '../stores/brandingStore';
 import { authApi } from '../utils/api';
+import { useEmailLinkToken } from '../utils/useEmailLinkToken';
 
 const loginSchema = z.object({
   email: z.string().min(1, 'Email or username is required'),
@@ -20,7 +21,7 @@ const LoginPage: React.FC = () => {
   const [error, setError] = useState<string>('');
   const [authMethod, setAuthMethod] = useState<'password' | 'email'>('password');
   const [emailSent, setEmailSent] = useState(false);
-  const [showOtpInput, setShowOtpInput] = useState(false);
+  const [challengeId, setChallengeId] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [emailForAuth, setEmailForAuth] = useState('');
   const [countdown, setCountdown] = useState(0);
@@ -28,14 +29,16 @@ const LoginPage: React.FC = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const requireAgreement = searchParams.get('require_agreement');
-  const tokenFromUrl = searchParams.get('token');
+  const tokenFromUrl = useEmailLinkToken();
+  const redeemedLink = useRef<string | null>(null);
 
   // Check for token in URL and auto-login
   useEffect(() => {
-    if (tokenFromUrl && !isAuthenticated) {
-      handleTokenLogin(tokenFromUrl);
+    if (tokenFromUrl && !isAuthenticated && redeemedLink.current !== tokenFromUrl) {
+      redeemedLink.current = tokenFromUrl;
+      void handleTokenLogin(tokenFromUrl);
     }
-  }, [tokenFromUrl]);
+  }, [tokenFromUrl, isAuthenticated]);
 
   // If user is already authenticated and force-agreement is requested, show special message or redirect
   useEffect(() => {
@@ -55,6 +58,14 @@ const LoginPage: React.FC = () => {
       return () => clearTimeout(timer);
     }
   }, [countdown]);
+
+  const {
+    register,
+    handleSubmit,
+    formState: { errors },
+  } = useForm<LoginFormData>({
+    resolver: zodResolver(loginSchema),
+  });
 
   // Show different content if user is authenticated and on force-agreement flow
   if (isAuthenticated && requireAgreement) {
@@ -81,14 +92,6 @@ const LoginPage: React.FC = () => {
     );
   }
 
-  const {
-    register,
-    handleSubmit,
-    formState: { errors },
-  } = useForm<LoginFormData>({
-    resolver: zodResolver(loginSchema),
-  });
-
   const handleTokenLogin = async (token: string) => {
     try {
       setLoading(true);
@@ -104,9 +107,6 @@ const LoginPage: React.FC = () => {
       }
     } catch (err: any) {
       setError('Invalid or expired login link. Please request a new one.');
-      const newUrl = new URL(window.location.href);
-      newUrl.searchParams.delete('token');
-      window.history.replaceState({}, '', newUrl.toString());
     } finally {
       setLoading(false);
     }
@@ -120,7 +120,7 @@ const LoginPage: React.FC = () => {
 
       const response = await authApi.requestEmailLogin(email);
       setEmailSent(true);
-      setShowOtpInput(response.showOtp);
+      setChallengeId(response.showOtp ? response.challengeId || null : null);
       setCountdown(response.expiresIn * 60);
     } catch (err: any) {
       const errorData = err.response?.data;
@@ -151,7 +151,7 @@ const LoginPage: React.FC = () => {
   };
 
   const handleOtpVerification = async () => {
-    if (!otpCode || otpCode.length !== 6) {
+    if (!challengeId || otpCode.length !== 6) {
       setError('Please enter a valid 6-digit code');
       return;
     }
@@ -160,7 +160,7 @@ const LoginPage: React.FC = () => {
       setError('');
       setLoading(true);
 
-      const response = await authApi.verifyEmailToken({ otp: otpCode });
+      const response = await authApi.verifyEmailToken({ challengeId, otp: otpCode });
       login(response.token, response.user);
 
       const redirectPath = localStorage.getItem('owtranet-redirect-after-login');
@@ -261,7 +261,7 @@ const LoginPage: React.FC = () => {
               )}
             </div>
 
-            {showOtpInput && (
+            {challengeId && (
               <div className="space-y-4">
                 <div className="border-t pt-4">
                   <label className="block text-sm font-medium text-gray-700 mb-2">
@@ -300,7 +300,7 @@ const LoginPage: React.FC = () => {
               type="button"
               onClick={() => {
                 setEmailSent(false);
-                setShowOtpInput(false);
+                setChallengeId(null);
                 setOtpCode('');
                 setError('');
               }}

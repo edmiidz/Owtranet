@@ -264,6 +264,29 @@ DB_PASSWORD=… test/db/upgrade-test.sh      # fresh install + upgrade from 1.0.
 Both run in GitHub Actions on every push and pull request, along with a Docker
 Compose install.
 
+The session upgrade requires `server/migrations/add_session_versions.sql` before
+the backend restart. Restart all instances together. Members sign in again and
+request fresh email login or password reset links. The hosted Webmail MCP also
+requires the companion mailbox-scoped service credential upgrade.
+
+Apply `server/migrations/add_email_login_challenges.sql` with older app instances
+stopped, and update the web and mobile clients together. Code entry requires the
+opaque challenge ID returned by the email request. Pending legacy codes require
+a fresh email. Existing eligible magic links retain their normal expiration.
+The code and link share a single redemption and a five-attempt limit; requesting
+a new email creates a separate challenge. Login and reset emails go only to the
+registered recipient, including when an admin BCC is configured. Update the
+sample Nginx log format on both the HTTP redirect and HTTPS listener to omit
+queries and referrers from compatibility login/reset links. Multiple virtual
+hosts can share the HTTP-context maps and log format.
+
+For optional CRM sign-in, configure `CRM_CALLBACK_URL` with the exact HTTPS return
+address and `CRM_JWT_SECRET` with a separate random 32-byte secret. The callback
+reads `token` from its URL fragment and verifies it by sending the bearer token to
+`GET /api/auth/crm-identity` before accepting it. The response contains the current
+member ID, email, and name. The credential expires within five minutes and grants
+only identity verification. CRM owns authorization and any subsequent CRM sessions.
+
 ## Contributing
 
 Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md).
