@@ -19,17 +19,21 @@ test('both provider payloads contain only generic workspace activity', () => {
   assert.deepEqual(ios, { aps: { alert: android.notification, sound: 'default' }, body: { kind: 'notification' } });
 });
 
-// Point explicitly at a disposable MySQL 8 Unix socket. Test-only schema and
+// Select a disposable MySQL 8 Unix socket or loopback port. Test-only schema and
 // transport payloads remain local. Neither platform service is contacted.
 const socketPath = process.env.OWTRANET_PUSH_TEST_SOCKET;
-test('push leases remain scoped through session renewal, sign-out and token reassignment', { skip: !socketPath }, async (t) => {
+const testPort = process.env.OWTRANET_PUSH_TEST_PORT;
+test('push leases remain scoped through session renewal, sign-out and token reassignment', { skip: !socketPath && !testPort }, async (t) => {
   const priorSecret = process.env.JWT_SECRET;
   process.env.JWT_SECRET = 'synthetic-push-session-fixture';
   t.after(() => { if (priorSecret === undefined) delete process.env.JWT_SECRET; else process.env.JWT_SECRET = priorSecret; });
   const schema = 'owtranet_push_' + randomUUID().replaceAll('-', '');
-  const admin = await mysql.createConnection({ socketPath, user: 'root' });
+  const target = socketPath ? { socketPath } : { host: '127.0.0.1', port: Number(testPort) };
+  if (!socketPath) assert.ok(Number.isInteger(target.port) && target.port > 0 && target.port <= 65535);
+  const options = { ...target, user: process.env.DB_USER || 'root', password: process.env.DB_PASSWORD || '' };
+  const admin = await mysql.createConnection(options);
   await admin.query('CREATE DATABASE ' + schema);
-  const db = mysql.createPool({ socketPath, user: 'root', database: schema, multipleStatements: true });
+  const db = mysql.createPool({ ...options, database: schema, multipleStatements: true });
   t.after(async () => {
     try { await db.end(); await admin.query('DROP DATABASE ' + schema); } finally { await admin.end(); }
   });
@@ -93,7 +97,7 @@ test('push leases remain scoped through session renewal, sign-out and token reas
   await db.execute("UPDATE users SET role = 'user' WHERE id=3");
   await db.execute('UPDATE mobile_devices SET lease_expires_at=UTC_TIMESTAMP() - INTERVAL 1 SECOND WHERE id=?', [next.id]);
   assert.deepEqual(await sessions.eligibleDevices(db, [3]), []);
-  assert.ok(await bind(other));
+  assert.ok(await bind(other, { ...device, activation: 'resumeother' }));
   const short = sign(3, '1h');
   assert.ok(await bind(short));
   const [[limited]] = await db.execute(`SELECT d.lease_expires_at = s.expires_at AS capped FROM mobile_devices d

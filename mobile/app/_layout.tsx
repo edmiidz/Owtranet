@@ -23,6 +23,7 @@ export default function RootLayout() {
   const refreshBadges = useBadges(s => s.refresh);
   const router = useRouter();
   const workspace = useAuthStore(s => s.workspaceUrl);
+  const activation = useAuthStore(s => s.pushActivation);
   const requiresAgreement = useAuthStore(s => s.requiresAgreement);
 
   useEffect(() => { hydrate(); useRadio.getState().loadSettings(); }, [hydrate]);
@@ -47,7 +48,7 @@ export default function RootLayout() {
     const sub = AppState.addEventListener('change', st => { if (st === 'active') refresh(); });
     const timer = setInterval(() => { if (AppState.currentState === 'active') refresh(); }, 60_000);
     return () => { sub.remove(); clearInterval(timer); };
-  }, [hydrated, token, workspace, requiresAgreement, refreshBadges]);
+  }, [hydrated, token, workspace, activation, requiresAgreement, refreshBadges]);
 
   // Tapping a push notification deep-links into the app. Never navigate from
   // here: on a cold start no navigator exists yet (see usePendingNotificationHref);
