@@ -6,6 +6,7 @@ const MailComposer = require('nodemailer/lib/mail-composer');
 const quotedPrintable = require('quoted-printable');
 const utf8 = require('utf8');
 const mysql = require('mysql2/promise');
+const { WebmailPageError, imapSearch, selectPage } = require('./server/lib/webmailPagination');
 
 // Email encryption/decryption utilities
 class EmailCrypto {
@@ -68,241 +69,270 @@ class EmailManager {
     });
   }
 
-  async connectToMailbox(emailConfig, mailbox = 'INBOX') {
+  async connectToMailbox(emailConfig, mailbox = 'INBOX', signal) {
+    signal?.throwIfAborted();
+    const imap = this.createImapConnection(emailConfig);
+    let cancel;
+    let closed;
     return new Promise((resolve, reject) => {
-      const imap = this.createImapConnection(emailConfig);
-      
+      closed = () => reject(new Error('IMAP connection closed while opening the folder.'));
+      imap.once('end', closed);
+      imap.once('close', closed);
+      cancel = () => {
+        imap.destroy();
+        reject(signal.reason);
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
       imap.once('ready', () => {
+        if (signal?.aborted) return;
         imap.openBox(mailbox, false, (err, box) => {
           if (err) {
+            imap.end();
             reject(err);
             return;
           }
           resolve({ imap, box });
         });
       });
-
-      imap.once('error', (err) => {
-        reject(err);
-      });
-
+      imap.once('error', reject);
       imap.connect();
+    }).finally(() => {
+      signal?.removeEventListener('abort', cancel);
+      imap.removeListener('end', closed);
+      imap.removeListener('close', closed);
     });
   }
 
   async fetchEmails(emailConfig, options = {}) {
-    const { limit = 50, mailbox = 'INBOX', search = ['ALL'], headersOnly = true } = options;
-
+    const { mailbox = 'INBOX', signal } = options;
+    const { imap, box } = await this.connectToMailbox(emailConfig, mailbox, signal);
+    const controller = new AbortController();
+    let stop;
+    const interrupted = new Promise((_, reject) => {
+      stop = reason => {
+        controller.abort(reason);
+        reject(reason);
+      };
+    });
+    const cancel = () => stop(signal.reason);
+    const disconnected = () => stop(new Error('IMAP connection closed during the message list.'));
+    const stale = () => stop(new WebmailPageError(409, 'Folder UIDs changed. Restart paging.'));
+    signal?.addEventListener('abort', cancel, { once: true });
+    imap.once('error', stop);
+    imap.once('end', disconnected);
+    imap.once('close', disconnected);
+    if (options.page) imap.once('uidvalidity', stale);
     try {
-      const { imap, box } = await this.connectToMailbox(emailConfig, mailbox);
-
-      return new Promise((resolve, reject) => {
-        imap.search(search, (err, results) => {
-          if (err) {
-            reject(err);
-            return;
-          }
-
-          if (!results || results.length === 0) {
-            imap.end();
-            resolve([]);
-            return;
-          }
-
-          // Get most recent emails first
-          const emailUIDs = results.slice(-limit);
-
-          // For list view, only fetch headers (much faster for large attachments)
-          // For single email view, fetch full body
-          const fetchOptions = headersOnly
-            ? { bodies: 'HEADER.FIELDS (FROM TO CC BCC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)', struct: true }
-            : { bodies: '', struct: true };
-
-          const fetch = imap.fetch(emailUIDs, fetchOptions);
-          const emails = [];
-          let processedCount = 0;
-          const totalMessages = emailUIDs.length;
-
-          fetch.on('message', (msg, seqno) => {
-            let buffer = '';
-
-            msg.on('body', (stream, info) => {
-              stream.on('data', (chunk) => {
-                buffer += chunk.toString('utf8');
-              });
-            });
-
-            msg.once('attributes', (attrs) => {
-              msg.buffer = buffer;
-              msg.attributes = attrs;
-            });
-
-            msg.once('end', async () => {
-              try {
-                if (headersOnly) {
-                  // Parse headers only - much faster
-                  const headers = this.parseHeaders(msg.buffer);
-
-                  // Estimate if there are attachments from struct
-                  const hasAttachments = msg.attributes.struct &&
-                    JSON.stringify(msg.attributes.struct).includes('"disposition"');
-
-                  emails.push({
-                    uid: msg.attributes.uid,
-                    flags: msg.attributes.flags,
-                    date: msg.attributes.date || headers.date,
-                    subject: headers.subject || '(No Subject)',
-                    from: headers.from || 'Unknown',
-                    to: headers.to || '',
-                    cc: headers.cc || '',
-                    bcc: headers.bcc || '',
-                    text: '', // Not fetched in headers-only mode
-                    html: '', // Not fetched in headers-only mode
-                    attachments: hasAttachments ? [{ placeholder: true }] : [], // Indicate attachments exist
-                    messageId: headers['message-id'],
-                    inReplyTo: headers['in-reply-to'],
-                    references: headers.references
-                  });
-                } else {
-                  // Full body parsing (original behavior)
-                  const parsed = await simpleParser(msg.buffer);
-
-                  // Manual CC/BCC extraction from headers when simpleParser fails
-                  let ccText = '';
-                  let bccText = '';
-
-                  if (parsed.headers) {
-                    const ccHeader = parsed.headers.get('cc') || parsed.headers.get('CC');
-                    const bccHeader = parsed.headers.get('bcc') || parsed.headers.get('BCC');
-                    ccText = ccHeader || '';
-                    bccText = bccHeader || '';
-                  }
-
-                  if (!ccText && parsed.cc) {
-                    ccText = parsed.cc.text || '';
-                  }
-                  if (!bccText && parsed.bcc) {
-                    bccText = parsed.bcc.text || '';
-                  }
-
-                  // Helper function to decode quoted-printable and other encodings
-                  const decodeEmailContent = (content) => {
-                    if (!content || typeof content !== 'string') return content;
-
-                    try {
-                      if (content.includes('=') && /=[0-9A-F]{2}/i.test(content)) {
-                        const decoded = quotedPrintable.decode(content);
-                        return utf8.decode(decoded);
-                      }
-                      return content;
-                    } catch (error) {
-                      return content;
-                    }
-                  };
-
-                  // Helper function to convert Slack emoji text codes to actual emojis
-                  const convertSlackEmojis = (content) => {
-                    if (!content || typeof content !== 'string') return content;
-                    if (!content.includes(':')) return content;
-
-                    const slackEmojiMap = {
-                      ':sparkles:': '✨',
-                      ':star:': '⭐',
-                      ':smile:': '😊',
-                      ':heart:': '❤️',
-                      ':thumbsup:': '👍',
-                      ':fire:': '🔥',
-                      ':rocket:': '🚀',
-                      ':eyes:': '👀',
-                      ':tada:': '🎉',
-                      ':thinking_face:': '🤔'
-                    };
-
-                    let converted = content;
-                    for (const [slackCode, emoji] of Object.entries(slackEmojiMap)) {
-                      converted = converted.replace(new RegExp(slackCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), emoji);
-                    }
-                    return converted;
-                  };
-
-                  // Ensure text and html are strings
-                  let emailText = '';
-                  let emailHtml = '';
-
-                  if (parsed.text) {
-                    if (typeof parsed.text === 'string') {
-                      emailText = parsed.text;
-                    } else if (parsed.text && typeof parsed.text === 'object' && parsed.text.value) {
-                      emailText = parsed.text.value;
-                    } else if (parsed.text && typeof parsed.text === 'object' && parsed.text.text) {
-                      emailText = parsed.text.text;
-                    } else {
-                      emailText = String(parsed.text);
-                    }
-                    emailText = decodeEmailContent(emailText);
-                    emailText = convertSlackEmojis(emailText);
-                  }
-
-                  if (parsed.html) {
-                    if (typeof parsed.html === 'string') {
-                      emailHtml = parsed.html;
-                    } else if (parsed.html && typeof parsed.html === 'object' && parsed.html.value) {
-                      emailHtml = parsed.html.value;
-                    } else if (parsed.html && typeof parsed.html === 'object' && parsed.html.html) {
-                      emailHtml = parsed.html.html;
-                    } else {
-                      emailHtml = String(parsed.html);
-                    }
-                    emailHtml = decodeEmailContent(emailHtml);
-                    emailHtml = convertSlackEmojis(emailHtml);
-                  }
-
-                  emails.push({
-                    uid: msg.attributes.uid,
-                    flags: msg.attributes.flags,
-                    date: msg.attributes.date,
-                    subject: parsed.subject || '(No Subject)',
-                    from: parsed.from ? parsed.from.text : 'Unknown',
-                    to: parsed.to ? parsed.to.text : '',
-                    cc: ccText,
-                    bcc: bccText,
-                    text: emailText,
-                    html: emailHtml,
-                    attachments: parsed.attachments || [],
-                    messageId: parsed.messageId,
-                    inReplyTo: parsed.inReplyTo,
-                    references: parsed.references
-                  });
-                }
-              } catch (parseError) {
-                console.error('Error parsing email:', parseError);
-              }
-
-              processedCount++;
-
-              // Check if all messages are processed
-              if (processedCount === totalMessages) {
-                imap.end();
-                // Sort by date, most recent first
-                emails.sort((a, b) => new Date(b.date) - new Date(a.date));
-                resolve(emails);
-              }
-            });
-          });
-
-          fetch.once('error', (err) => {
-            reject(err);
-          });
-
-          fetch.once('end', () => {
-            // Don't resolve here - wait for all messages to be processed
-          });
-        });
-      });
-    } catch (error) {
-      console.error('Error fetching emails:', error);
-      throw error;
+      signal?.throwIfAborted();
+      return await Promise.race([
+        this.readEmailList(imap, box, emailConfig, { ...options, signal: controller.signal }), interrupted
+      ]);
+    } finally {
+      signal?.removeEventListener('abort', cancel);
+      imap.removeListener('error', stop);
+      imap.removeListener('end', disconnected);
+      imap.removeListener('close', disconnected);
+      if (options.page) imap.removeListener('uidvalidity', stale);
+      if (signal?.aborted || controller.signal.aborted) imap.destroy();
+      else imap.end();
     }
+  }
+
+  async readEmailList(imap, box, emailConfig, options) {
+    const { limit = 50, mailbox = 'INBOX', search = ['ALL'], headersOnly = true, signal } = options;
+    const openedValidity = box?.uidvalidity;
+    const selection = options.page
+      ? await selectPage(imap, box, emailConfig, { mailbox, search, limit, cursor: options.cursor, signal }, this.crypto.key)
+      : { uids: (await imapSearch(imap, search)).slice(-limit) };
+    signal.throwIfAborted();
+    const emailUIDs = selection.uids;
+    const emails = emailUIDs.length ? await new Promise((resolve, reject) => {
+      // For list view, only fetch headers (much faster for large attachments)
+      // For single email view, fetch full body
+      const fetchOptions = headersOnly
+        ? { bodies: 'HEADER.FIELDS (FROM TO CC BCC SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES)', struct: true }
+        : { bodies: '', struct: true };
+
+      const fetch = imap.fetch(emailUIDs, fetchOptions);
+      const emails = [];
+      const parsing = [];
+
+      fetch.on('message', msg => {
+        parsing.push(new Promise(done => {
+          const chunks = [];
+
+          msg.on('body', (stream, info) => {
+            stream.on('data', (chunk) => {
+              chunks.push(chunk);
+            });
+          });
+
+          msg.once('attributes', (attrs) => {
+            msg.attributes = attrs;
+          });
+
+          msg.once('end', async () => {
+            try {
+              const buffer = Buffer.concat(chunks);
+              if (headersOnly) {
+                // Parse headers only - much faster
+                const headers = this.parseHeaders(buffer.toString('utf8'));
+
+                // Estimate if there are attachments from struct
+                const hasAttachments = msg.attributes.struct &&
+                  JSON.stringify(msg.attributes.struct).includes('"disposition"');
+
+                emails.push({
+                  uid: msg.attributes.uid,
+                  flags: msg.attributes.flags,
+                  date: msg.attributes.date || headers.date,
+                  subject: headers.subject || '(No Subject)',
+                  from: headers.from || 'Unknown',
+                  to: headers.to || '',
+                  cc: headers.cc || '',
+                  bcc: headers.bcc || '',
+                  text: '', // Not fetched in headers-only mode
+                  html: '', // Not fetched in headers-only mode
+                  attachments: hasAttachments ? [{ placeholder: true }] : [], // Indicate attachments exist
+                  messageId: headers['message-id'],
+                  inReplyTo: headers['in-reply-to'],
+                  references: headers.references
+                });
+              } else {
+                // Full body parsing (original behavior)
+                const parsed = await simpleParser(buffer);
+
+                // Manual CC/BCC extraction from headers when simpleParser fails
+                let ccText = '';
+                let bccText = '';
+
+                if (parsed.headers) {
+                  const ccHeader = parsed.headers.get('cc') || parsed.headers.get('CC');
+                  const bccHeader = parsed.headers.get('bcc') || parsed.headers.get('BCC');
+                  ccText = ccHeader || '';
+                  bccText = bccHeader || '';
+                }
+
+                if (!ccText && parsed.cc) {
+                  ccText = parsed.cc.text || '';
+                }
+                if (!bccText && parsed.bcc) {
+                  bccText = parsed.bcc.text || '';
+                }
+
+                // Helper function to decode quoted-printable and other encodings
+                const decodeEmailContent = (content) => {
+                  if (!content || typeof content !== 'string') return content;
+
+                  try {
+                    if (content.includes('=') && /=[0-9A-F]{2}/i.test(content)) {
+                      const decoded = quotedPrintable.decode(content);
+                      return utf8.decode(decoded);
+                    }
+                    return content;
+                  } catch (error) {
+                    return content;
+                  }
+                };
+
+                // Helper function to convert Slack emoji text codes to actual emojis
+                const convertSlackEmojis = (content) => {
+                  if (!content || typeof content !== 'string') return content;
+                  if (!content.includes(':')) return content;
+
+                  const slackEmojiMap = {
+                    ':sparkles:': '✨',
+                    ':star:': '⭐',
+                    ':smile:': '😊',
+                    ':heart:': '❤️',
+                    ':thumbsup:': '👍',
+                    ':fire:': '🔥',
+                    ':rocket:': '🚀',
+                    ':eyes:': '👀',
+                    ':tada:': '🎉',
+                    ':thinking_face:': '🤔'
+                  };
+
+                  let converted = content;
+                  for (const [slackCode, emoji] of Object.entries(slackEmojiMap)) {
+                    converted = converted.replace(new RegExp(slackCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), emoji);
+                  }
+                  return converted;
+                };
+
+                // Ensure text and html are strings
+                let emailText = '';
+                let emailHtml = '';
+
+                if (parsed.text) {
+                  if (typeof parsed.text === 'string') {
+                    emailText = parsed.text;
+                  } else if (parsed.text && typeof parsed.text === 'object' && parsed.text.value) {
+                    emailText = parsed.text.value;
+                  } else if (parsed.text && typeof parsed.text === 'object' && parsed.text.text) {
+                    emailText = parsed.text.text;
+                  } else {
+                    emailText = String(parsed.text);
+                  }
+                  emailText = decodeEmailContent(emailText);
+                  emailText = convertSlackEmojis(emailText);
+                }
+
+                if (parsed.html) {
+                  if (typeof parsed.html === 'string') {
+                    emailHtml = parsed.html;
+                  } else if (parsed.html && typeof parsed.html === 'object' && parsed.html.value) {
+                    emailHtml = parsed.html.value;
+                  } else if (parsed.html && typeof parsed.html === 'object' && parsed.html.html) {
+                    emailHtml = parsed.html.html;
+                  } else {
+                    emailHtml = String(parsed.html);
+                  }
+                  emailHtml = decodeEmailContent(emailHtml);
+                  emailHtml = convertSlackEmojis(emailHtml);
+                }
+
+                emails.push({
+                  uid: msg.attributes.uid,
+                  flags: msg.attributes.flags,
+                  date: msg.attributes.date,
+                  subject: parsed.subject || '(No Subject)',
+                  from: parsed.from ? parsed.from.text : 'Unknown',
+                  to: parsed.to ? parsed.to.text : '',
+                  cc: ccText,
+                  bcc: bccText,
+                  text: emailText,
+                  html: emailHtml,
+                  attachments: parsed.attachments || [],
+                  messageId: parsed.messageId,
+                  inReplyTo: parsed.inReplyTo,
+                  references: parsed.references
+                });
+              }
+            } catch (parseError) {
+              console.error('Error parsing email:', parseError);
+            }
+
+            done();
+          });
+        }));
+      });
+
+      fetch.once('error', reject);
+      fetch.once('end', async () => {
+        // Some searched UIDs can disappear before FETCH. Wait for the messages
+        // actually delivered, including parsers still running after FETCH end.
+        await Promise.all(parsing);
+        resolve(emails.sort((a, b) => {
+          const byDate = new Date(b.date) - new Date(a.date);
+          return byDate || (options.page ? b.uid - a.uid : 0);
+        }));
+      });
+    }) : [];
+    if (options.page && openedValidity !== box.uidvalidity) {
+      throw new WebmailPageError(409, 'Folder UIDs changed. Restart paging.');
+    }
+    return options.page ? { emails, nextCursor: selection.nextCursor } : emails;
   }
 
   // Parse email headers from raw header string
@@ -338,20 +368,22 @@ class EmailManager {
   }
 
   // Fetch a single email by UID with full body content
-  async fetchEmailByUid(emailConfig, uid, mailbox = 'INBOX') {
+  async fetchEmailByUid(emailConfig, uid, mailbox = 'INBOX', { metadataOnly = false } = {}) {
     try {
-      const { imap, box } = await this.connectToMailbox(emailConfig, mailbox);
+      const { imap } = await this.connectToMailbox(emailConfig, mailbox);
 
       return new Promise((resolve, reject) => {
+        let receivedMessage = false;
         const fetch = imap.fetch(parseInt(uid), { bodies: '', struct: true });
 
         fetch.on('message', (msg) => {
-          let buffer = '';
+          receivedMessage = true;
+          const chunks = [];
           let attributes = null;
 
           msg.on('body', (stream) => {
             stream.on('data', (chunk) => {
-              buffer += chunk.toString('utf8');
+              chunks.push(chunk);
             });
           });
 
@@ -361,7 +393,7 @@ class EmailManager {
 
           msg.once('end', async () => {
             try {
-              const parsed = await simpleParser(buffer);
+              const parsed = await simpleParser(Buffer.concat(chunks), { keepCidLinks: metadataOnly });
 
               // Extract CC/BCC
               let ccText = '';
@@ -431,31 +463,30 @@ class EmailManager {
                 bcc: bccText,
                 text: emailText,
                 html: emailHtml,
-                attachments: parsed.attachments || [],
+                attachments: metadataOnly
+                  ? parsed.attachments.map(({ content, ...metadata }) => metadata)
+                  : parsed.attachments,
                 messageId: parsed.messageId,
                 inReplyTo: parsed.inReplyTo,
                 references: parsed.references
               };
 
-              imap.end();
               resolve(email);
             } catch (parseError) {
               console.error('Error parsing email:', parseError);
-              imap.end();
               reject(parseError);
             }
           });
         });
 
-        fetch.once('error', (err) => {
-          imap.end();
-          reject(err);
-        });
+        fetch.once('error', reject);
 
         fetch.once('end', () => {
-          // Stream ended
+          // When a UID is missing, IMAP ends the fetch without a message.
+          // A received message may still be in the asynchronous MIME parser.
+          if (!receivedMessage) resolve(null);
         });
-      });
+      }).finally(() => imap.end());
     } catch (error) {
       console.error('Error fetching email by UID:', error);
       throw error;
@@ -657,6 +688,39 @@ class EmailManager {
     }
   }
 
+  async saveDraft(emailConfig, { to, cc, bcc, subject, text }) {
+    const draftId = `<draft-${crypto.randomUUID()}@${process.env.COMPANY_EMAIL_DOMAIN || 'intranet.local'}>`;
+    const message = await this.createRFC2822Message({
+      from: emailConfig.email_address,
+      to, cc, bcc, subject: subject || '(no subject)', text: text || '',
+      disableFileAccess: true, disableUrlAccess: true
+    }, draftId);
+    const { imap } = await this.connectToMailbox(emailConfig, 'Drafts');
+    try {
+      await new Promise((resolve, reject) => {
+        const onClose = () => finish(new Error('IMAP closed before confirming the draft.'));
+        function finish(err) {
+          imap.removeListener('error', finish);
+          imap.removeListener('end', onClose);
+          imap.removeListener('close', onClose);
+          if (err) reject(err);
+          else resolve();
+        }
+        imap.once('error', finish);
+        imap.once('end', onClose);
+        imap.once('close', onClose);
+        try {
+          imap.append(message, { mailbox: 'Drafts', flags: ['\\Draft'] }, finish);
+        } catch (err) {
+          finish(err);
+        }
+      });
+      return draftId;
+    } finally {
+      imap.end();
+    }
+  }
+
   async saveSentEmail(emailConfig, mailOptions, messageId) {
     try {
       const { imap } = await this.connectToMailbox(emailConfig, 'Sent');
@@ -699,8 +763,7 @@ class EmailManager {
     }
   }
 
-  // Build the Sent-folder copy with the same composer nodemailer uses for SMTP,
-  // so attachments, text/html alternatives and header encoding all match what was sent.
+  // Build a mailbox copy with nodemailer's MIME encoding and preserve its Bcc header.
   createRFC2822Message(mailOptions, messageId) {
     const mail = new MailComposer({
       ...mailOptions,
