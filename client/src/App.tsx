@@ -37,6 +37,7 @@ import PendingAgreementPage from './pages/PendingAgreementPage';
 import EmailVerificationPage from './pages/EmailVerificationPage';
 import AgreementDetailsPage from './pages/AgreementDetailsPage';
 import TestPage from './pages/TestPage';
+import CloudMailPreview from './pages/CloudMailPreview';
 import WebmailPage from './pages/WebmailPage';
 import LogoutPage from './pages/LogoutPage';
 import LedgerPage from './pages/LedgerPage';
@@ -214,6 +215,7 @@ function App() {
           <Route path="investment-tracker/:id" element={<DeliverableDetailPage />} />
           <Route path="ledger" element={<LedgerPage />} />
           <Route path="ledger/:id" element={<LedgerDetailPage />} />
+          <Route path="cloud-mail" element={<CloudMailPreview />} />
           <Route path="email-request" element={<EmailRequestPage />} />
           <Route path="profile/:username" element={<ProfilePage />} />
           <Route path="search" element={<SearchPage />} />
