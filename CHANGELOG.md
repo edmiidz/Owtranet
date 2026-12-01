@@ -39,6 +39,8 @@ Mobile fixes ship with the next app build.
 
 ### Added
 
+- Administrators can enable a read-only Google Workspace or Microsoft 365 web preview of recent inbox headers and upcoming calendar events. See [pilot setup](docs/CLOUD_PREVIEW.md) for web app registration, redirect URLs and the opt-in environment settings.
+
 - **Instance agents and personas without editing core.** An instance can define
   its own AI agents in `$INSTANCE_DIR/agents.js`: new agents, replacements for
   the built-in `@assistant`, a persona per agent (text, or a function that builds

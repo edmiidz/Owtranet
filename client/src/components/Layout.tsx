@@ -69,7 +69,7 @@ const formatWhen = (iso: string): string => {
 };
 
 const Layout: React.FC = () => {
-  const { baseUrl, defaultEmailProvider } = useBrandingStore();
+  const { baseUrl, defaultEmailProvider, cloudPreviewProviders } = useBrandingStore();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
   const [counts, setCounts] = useState<BadgeCounts>(EMPTY_COUNTS);
@@ -227,6 +227,10 @@ const Layout: React.FC = () => {
 
   // Hide Email Request once the user has a company address
   const navigation = baseNavigation.filter(item => !(item.name === 'Email Request' && user?.company_email));
+
+  if (cloudPreviewProviders.includes(user?.email_provider || defaultEmailProvider)) {
+    navigation.push({ name: 'Mail and calendar', href: '/cloud-mail', icon: Mail });
+  }
 
   // Add webmail for self-hosted members with a company mailbox
   if (selfHostedMail && user?.company_email) {

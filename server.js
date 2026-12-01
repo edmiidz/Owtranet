@@ -859,16 +859,13 @@ function generateSlug(title) {
 // Email Requests work for every provider: for an external one, approval records
 // users.company_email and the admin creates the mailbox in that provider's console.
 // users.email_provider NULL = instance default (DEFAULT_EMAIL_PROVIDER env).
-const EMAIL_PROVIDERS = ['self_hosted', 'microsoft_365', 'google_workspace'];
-const DEFAULT_EMAIL_PROVIDER = EMAIL_PROVIDERS.includes(process.env.DEFAULT_EMAIL_PROVIDER)
-  ? process.env.DEFAULT_EMAIL_PROVIDER
-  : 'self_hosted';
+const cloudPreview = require('./server/lib/cloudPreview');
+const { EMAIL_PROVIDERS, DEFAULT_EMAIL_PROVIDER, isSelfHostedProvider } = require('./server/lib/emailProvider');
 const EMAIL_PROVIDER_OPTIONS = [
   { value: 'self_hosted', label: `${COMPANY_SHORT_NAME} Mail — self-hosted (Postfix/Dovecot mailbox + Nextcloud calendar)`, webmail: true },
   { value: 'microsoft_365', label: 'Microsoft 365 (Outlook + Exchange calendar)', webmail: false },
   { value: 'google_workspace', label: 'Google Workspace (Gmail + Google Calendar)', webmail: false },
 ];
-const isSelfHostedProvider = (provider) => (provider || DEFAULT_EMAIL_PROVIDER) === 'self_hosted';
 // Where an admin creates the mailbox for an approved request on an external provider,
 // and where the member signs in afterwards.
 const EXTERNAL_MAILBOX_PROVIDERS = {
@@ -892,6 +889,7 @@ app.get('/api/config/branding', (req, res) => {
     baseUrl: process.env.BASE_URL || '',
     baseCurrency: BASE_CURRENCY,
     emailProviders: EMAIL_PROVIDER_OPTIONS,
+    cloudPreviewProviders: cloudPreview.providers.filter(p => cloudPreview.configFor(p)),
     defaultEmailProvider: DEFAULT_EMAIL_PROVIDER,
     emailNotifyAwayMinutes: emailNotifyAwayMinutes(),
   });
@@ -14255,6 +14253,7 @@ app.delete('/api/ledger/:id', authenticateToken, async (req, res) => {
 // JWT route above; these add bootstrap/push registration and the radio feed.
 // `db` is assigned asynchronously in initDatabase(), so hand the routers a lazy proxy.
 const dbProxy = { execute: (...a) => db.execute(...a), query: (...a) => db.query(...a) };
+app.use('/api/cloud-preview', require('./server/routes/cloudPreview')({ db: dbProxy, authenticateToken }));
 app.use('/api/mobile', require('./server/routes/mobile')({ db: dbProxy, authenticateToken, baseCurrency: BASE_CURRENCY }));
 app.use('/api/radio', require('./server/routes/radio')({ db: dbProxy, authenticateToken, requireAdmin }));
 

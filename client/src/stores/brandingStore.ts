@@ -17,6 +17,7 @@ interface BrandingState {
   defaultEmailProvider: EmailProvider;
   /** Minutes without web/mobile activity before notification emails resume (EMAIL_NOTIFY_AWAY_MINUTES) */
   emailNotifyAwayMinutes: number;
+  cloudPreviewProviders: EmailProvider[];
   loaded: boolean;
   fetchBranding: () => Promise<void>;
 }
@@ -30,6 +31,7 @@ export const useBrandingStore = create<BrandingState>((set, get) => ({
   emailProviders: DEFAULT_EMAIL_PROVIDERS,
   defaultEmailProvider: 'self_hosted',
   emailNotifyAwayMinutes: 10,
+  cloudPreviewProviders: [],
   loaded: false,
 
   fetchBranding: async () => {
@@ -45,6 +47,7 @@ export const useBrandingStore = create<BrandingState>((set, get) => ({
           baseUrl: data.baseUrl || '',
           baseCurrency: (data.baseCurrency || 'USD').toUpperCase(),
           emailProviders: Array.isArray(data.emailProviders) && data.emailProviders.length > 0 ? data.emailProviders : DEFAULT_EMAIL_PROVIDERS,
+          cloudPreviewProviders: Array.isArray(data.cloudPreviewProviders) ? data.cloudPreviewProviders : [],
           defaultEmailProvider: data.defaultEmailProvider || 'self_hosted',
           emailNotifyAwayMinutes: Number(data.emailNotifyAwayMinutes) > 0 ? Number(data.emailNotifyAwayMinutes) : 10,
           loaded: true,
