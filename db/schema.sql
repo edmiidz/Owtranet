@@ -825,17 +825,32 @@ CREATE TABLE `mentions` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `mobile_push_sessions` (
+  id BINARY(32) NOT NULL PRIMARY KEY,
+  registration_order BIGINT UNSIGNED NOT NULL AUTO_INCREMENT UNIQUE,
+  user_id INT NOT NULL,
+  session_version INT NOT NULL,
+  expires_at DATETIME NOT NULL COMMENT 'UTC workspace session expiry',
+  receipt_hash BINARY(32) NOT NULL UNIQUE,
+  revoked TINYINT(1) NOT NULL DEFAULT 0,
+  KEY idx_mobile_push_session_expiry (expires_at),
+  CONSTRAINT fk_mobile_push_session_user FOREIGN KEY (user_id) REFERENCES users (id) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 CREATE TABLE `mobile_devices` (
   `id` int NOT NULL AUTO_INCREMENT,
   `user_id` int NOT NULL,
   `platform` enum('ios','android','web','unknown') NOT NULL DEFAULT 'unknown',
-  `push_token` varchar(512) NOT NULL,
+  `push_token` varchar(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
   `device_name` varchar(255) DEFAULT NULL,
   `app_version` varchar(50) DEFAULT NULL,
   `is_active` tinyint(1) NOT NULL DEFAULT '1',
   `last_seen_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `updated_at` datetime DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  push_session_id BINARY(32) DEFAULT NULL,
+  lease_expires_at DATETIME DEFAULT NULL COMMENT 'UTC',
+  registration_version INT UNSIGNED NOT NULL DEFAULT 0,
+  CONSTRAINT fk_mobile_device_session FOREIGN KEY (push_session_id) REFERENCES mobile_push_sessions (id) ON DELETE SET NULL,
   PRIMARY KEY (`id`),
   UNIQUE KEY `uq_mobile_devices_token` (`push_token`),
   KEY `idx_mobile_devices_user` (`user_id`,`is_active`),

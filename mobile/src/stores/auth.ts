@@ -1,6 +1,8 @@
 import { create } from 'zustand';
 import * as SecureStore from 'expo-secure-store';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as Notifications from 'expo-notifications';
+import { retirePush, retryPushRevocations } from '@/lib/pushReceipts';
 import Constants from 'expo-constants';
 import type { AiAgentInfo, Branding, User } from '@/api/types';
 
@@ -78,6 +80,7 @@ interface AuthState {
   /** Every account signed in on this device; the active one is mirrored below. */
   accounts: Account[];
   activeKey: string | null;
+  pushActivation: string;
   /** Account to return to when "Add account" is cancelled on the login screen. */
   addingFromKey: string | null;
   token: string | null;
@@ -105,8 +108,19 @@ interface AuthState {
 }
 
 export const useAuthStore = create<AuthState>((set, get) => {
+  function leavePush() {
+    const old = get();
+    if (!old.token) return;
+    set({ activeKey: null, token: null, user: null, pushActivation: '', requiresAgreement: false });
+    void Notifications.dismissAllNotificationsAsync().catch(() => {});
+    void Notifications.setBadgeCountAsync(0).catch(() => {});
+    try { Notifications.clearLastNotificationResponse(); } catch { /* older native modules */ }
+    void retirePush(old).then(() => retryPushRevocations(get)).catch(() => {});
+  }
+
   /** Load `account` (or nothing) into the active-session fields. */
   async function activate(account: Account | null, accounts = get().accounts): Promise<void> {
+    leavePush();
     const token = account ? await SecureStore.getItemAsync(tokenKey(account.key)) : null;
     const ws = account?.workspaceUrl || get().workspaceUrl;
     set({
@@ -114,6 +128,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
       activeKey: account && token ? account.key : null,
       addingFromKey: null,
       token: account ? token : null,
+      pushActivation: account && token ? newKey() : '',
       user: account ? account.user : null,
       workspaceUrl: ws,
       branding: account ? account.branding : get().branding,
@@ -144,6 +159,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
   return {
     hydrated: false,
+    pushActivation: '',
     accounts: [],
     activeKey: null,
     addingFromKey: null,
@@ -205,6 +221,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
     setWorkspaceUrl: async (url) => {
       const clean = cleanUrl(url);
+      if (clean !== get().workspaceUrl) leavePush();
       await AsyncStorage.setItem(WORKSPACE_KEY, clean);
       set({ workspaceUrl: clean });
     },
@@ -247,6 +264,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
     beginAddAccount: () => {
       const { activeKey } = get();
+      leavePush();
       set({ addingFromKey: activeKey, activeKey: null, token: null, user: null, aiAgent: null, requiresAgreement: false });
     },
 
@@ -258,6 +276,7 @@ export const useAuthStore = create<AuthState>((set, get) => {
 
     logout: async () => {
       const { activeKey } = get();
+      leavePush();
       const remaining = activeKey ? await forget(activeKey) : get().accounts;
       await activate(remaining[0] || null, remaining);
     },

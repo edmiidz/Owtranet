@@ -17,8 +17,6 @@ export const mobileApi = {
   bootstrap: () => api.get<Bootstrap>('/mobile/bootstrap').then(r => r.data),
   counts: () => api.get<Counts>('/mobile/counts').then(r => r.data),
   home: () => api.get<HomeData>('/mobile/home').then(r => r.data),
-  registerDevice: (body: { push_token: string; platform: string; device_name?: string; app_version?: string }) => api.post('/mobile/devices', body).then(r => r.data),
-  unregisterDevice: (token: string) => api.delete(`/mobile/devices/${encodeURIComponent(token)}`).then(r => r.data),
 };
 
 export const radioApi = {

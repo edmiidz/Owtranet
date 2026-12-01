@@ -16,6 +16,7 @@ function fakeDb({ mode = 'when_away', recentlyActive = false, devices = 0, token
   const calls = [];
   return {
     calls,
+    async query(sql, params) { return this.execute(sql, params); },
     async execute(sql, params) {
       calls.push(sql);
       if (/FROM mobile_devices/.test(sql)) {

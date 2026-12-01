@@ -39,8 +39,15 @@ const CASES = [
         [id, `Test ${id}`, `test${id}@example.com`, mode]
       );
       if (device) {
-        await db.query("INSERT INTO mobile_devices (user_id, platform, push_token, is_active) VALUES (?, 'ios', ?, 1)",
-          [id, String(id).padStart(64, '0')]);
+        const sessionId = Buffer.alloc(32);
+        sessionId.writeUInt32BE(id);
+        await db.execute(`INSERT INTO mobile_push_sessions
+          (id, user_id, session_version, expires_at, receipt_hash)
+          VALUES (?, ?, 1, UTC_TIMESTAMP() + INTERVAL 1 HOUR, ?)`, [sessionId, id, sessionId]);
+        await db.execute(`INSERT INTO mobile_devices
+          (user_id, platform, push_token, is_active, push_session_id, lease_expires_at)
+          VALUES (?, 'ios', ?, 1, ?, UTC_TIMESTAMP() + INTERVAL 1 HOUR)`,
+          [id, String(id).padStart(64, '0'), sessionId]);
       }
     }
     for (const [id, mode, lastActive, device, reachable, want] of CASES) {

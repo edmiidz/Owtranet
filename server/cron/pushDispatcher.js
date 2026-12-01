@@ -52,28 +52,20 @@ async function setMark(db, name, id) {
   await db.execute('UPDATE mobile_push_state SET last_id = ? WHERE name = ?', [id, name]);
 }
 
-const strip = s => String(s || '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim().slice(0, 180);
-
-async function send(db, userIds, msg) {
-  if (!APPLY) { log(`  would push to ${JSON.stringify(userIds)}: ${msg.title} — ${msg.body}`); return; }
-  const r = await sendPushToUsers(db, userIds, msg);
-  if (r.sent || r.failed) log(`  pushed "${msg.title}" → sent ${r.sent}, failed ${r.failed}, disabled ${r.disabled}`);
+async function send(db, userIds) {
+  if (!APPLY) { log('  would send workspace activity alert'); return; }
+  const r = await sendPushToUsers(db, userIds);
+  if (r.sent || r.failed) log(`  sent ${r.sent}, failed ${r.failed}, disabled ${r.disabled}`);
 }
 
 async function dispatchNotifications(db) {
   const mark = await getMark(db, 'notifications', 'notifications');
   const [rows] = await db.execute(
-    'SELECT id, user_id, type, title, message, data FROM notifications WHERE id > ? ORDER BY id ASC LIMIT 200', [mark]);
+    'SELECT id, user_id, type FROM notifications WHERE id > ? ORDER BY id ASC LIMIT 200', [mark]);
   for (const n of rows) {
-    // DMs are pushed by dispatchDirectMessages (carries conversation_id for deep linking)
+    // DMs are pushed by dispatchDirectMessages
     if (n.type === 'direct_message') continue;
-    let data = {};
-    try { data = typeof n.data === 'string' ? JSON.parse(n.data) : (n.data || {}); } catch { /* ignore */ }
-    await send(db, n.user_id, {
-      title: n.title || 'Notification',
-      body: strip(n.message),
-      data: { kind: 'notification', notification_id: n.id, type: n.type, ...data }
-    });
+    await send(db, n.user_id);
   }
   if (rows.length) await setMark(db, 'notifications', rows[rows.length - 1].id);
   return rows.length;
@@ -82,15 +74,11 @@ async function dispatchNotifications(db) {
 async function dispatchDirectMessages(db) {
   const mark = await getMark(db, 'direct_messages', 'direct_messages');
   const [rows] = await db.execute(
-    `SELECT d.id, d.conversation_id, d.sender_id, d.recipient_id, d.content, u.name AS sender_name
-     FROM direct_messages d JOIN users u ON u.id = d.sender_id
+    `SELECT d.id, d.recipient_id
+     FROM direct_messages d
      WHERE d.id > ? AND d.deleted_at IS NULL ORDER BY d.id ASC LIMIT 200`, [mark]);
   for (const m of rows) {
-    await send(db, m.recipient_id, {
-      title: m.sender_name,
-      body: strip(m.content),
-      data: { kind: 'dm', conversation_id: m.conversation_id, sender_id: m.sender_id }
-    });
+    await send(db, m.recipient_id);
   }
   if (rows.length) await setMark(db, 'direct_messages', rows[rows.length - 1].id);
   return rows.length;
@@ -99,24 +87,21 @@ async function dispatchDirectMessages(db) {
 async function dispatchGroupMessages(db) {
   const mark = await getMark(db, 'group_messages', 'group_messages');
   const [rows] = await db.execute(
-    `SELECT gm.id, gm.group_id, gm.sender_id, gm.content, gm.message_type, u.name AS sender_name, g.display_name
-     FROM group_messages gm JOIN users u ON u.id = gm.sender_id JOIN \`groups\` g ON g.id = gm.group_id
+    `SELECT gm.id, gm.group_id, gm.sender_id, gm.message_type
+     FROM group_messages gm
      WHERE gm.id > ? AND gm.is_deleted = 0 ORDER BY gm.id ASC LIMIT 200`, [mark]);
   for (const m of rows) {
     if (m.message_type === 'system') continue;
     const [members] = await db.execute(
       'SELECT user_id FROM group_members WHERE group_id = ? AND user_id <> ?', [m.group_id, m.sender_id]);
-    await send(db, members.map(x => x.user_id), {
-      title: `${m.display_name}: ${m.sender_name}`,
-      body: strip(m.content),
-      data: { kind: 'group', group_id: m.group_id, sender_id: m.sender_id }
-    });
+    await send(db, members.map(x => x.user_id));
   }
   if (rows.length) await setMark(db, 'group_messages', rows[rows.length - 1].id);
   return rows.length;
 }
 
 async function runOnce(db) {
+  if (APPLY) await db.execute('DELETE FROM mobile_push_sessions WHERE expires_at <= UTC_TIMESTAMP() LIMIT 200');
   const n = await dispatchNotifications(db);
   const d = await dispatchDirectMessages(db);
   const g = await dispatchGroupMessages(db);

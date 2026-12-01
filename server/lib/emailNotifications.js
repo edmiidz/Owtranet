@@ -120,10 +120,7 @@ async function checkEmailNotification(db, userId, { canDeliverPush = defaultCanD
   }
   if (mode === 'when_signed_out') {
     try {
-      const [devices] = await db.execute(
-        'SELECT push_token FROM mobile_devices WHERE user_id = ? AND is_active = 1',
-        [userId]
-      );
+      const devices = await require('./mobilePushSessions').eligibleDevices(db, [userId]);
       // A signed-in phone replaces the email only if a push can actually reach it.
       if (devices.some(d => canDeliverPush(d.push_token))) {
         return { user, send: false, reason: 'signed in to the mobile app' };

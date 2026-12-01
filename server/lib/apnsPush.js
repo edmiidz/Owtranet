@@ -29,6 +29,7 @@
  * Missing configuration logs once and sends nothing; it never throws into the
  * dispatcher.
  */
+const { alert, eligibleBatch, disableRejected } = require('./mobilePushSessions');
 const fs = require('fs');
 const http2 = require('http2');
 const jwt = require('jsonwebtoken');
@@ -92,25 +93,10 @@ function isApnsToken(t) {
   return typeof t === 'string' && /^[0-9a-fA-F]{64}$/.test(t);
 }
 
-function buildPayload(msg) {
-  const aps = {
-    alert: { title: msg.title, body: msg.body },
-    sound: msg.sound === null ? undefined : (msg.sound || 'default'),
-    badge: typeof msg.badge === 'number' ? msg.badge : undefined,
-    'thread-id': msg.data && msg.data.conversation_id ? `dm-${msg.data.conversation_id}`
-      : (msg.data && msg.data.group_id ? `group-${msg.data.group_id}` : undefined)
-  };
-  Object.keys(aps).forEach(k => aps[k] === undefined && delete aps[k]);
-  // expo-notifications on iOS exposes a REMOTE notification's data as
-  // userInfo["body"] only (NotificationRecords.swift, serializedNotificationData),
-  // so the deep-link keys go under `body`; top-level custom keys are invisible to
-  // the app and the tap does nothing. Values are strings to match the FCM path.
-  const data = {};
-  for (const [k, v] of Object.entries(msg.data || {})) {
-    if (v === undefined || v === null) continue;
-    data[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
-  }
-  return JSON.stringify({ aps, body: data });
+function buildPayload() {
+  // expo-notifications reads userInfo.body. The app fetches any private
+  // content under the session that is active when the member opens it.
+  return JSON.stringify({ aps: { alert, sound: 'default' }, body: { kind: 'notification' } });
 }
 
 /** One request. Resolves { status, reason } — never rejects. */
@@ -125,7 +111,7 @@ function sendOne(env, c, token, body) {
       'apns-topic': c.bundleId,
       'apns-push-type': 'alert',
       'apns-priority': '10',
-      'apns-expiration': String(Math.floor(Date.now() / 1000) + 3600),
+      'apns-expiration': '0',
       'content-type': 'application/json'
     });
     let status = 0;
@@ -148,7 +134,7 @@ function sendOne(env, c, token, body) {
  * Send one message to a list of mobile_devices rows (id, push_token).
  * @returns {Promise<{sent:number, failed:number, disabled:number}>}
  */
-async function sendToDevices(db, devices, msg) {
+async function sendToDevices(db, devices) {
   const targets = (devices || []).filter(d => isApnsToken(d.push_token));
   if (targets.length === 0) return { sent: 0, failed: 0, disabled: 0 };
 
@@ -161,20 +147,20 @@ async function sendToDevices(db, devices, msg) {
     return { sent: 0, failed: targets.length, disabled: 0 };
   }
 
-  const body = buildPayload(msg);
+  const body = buildPayload();
   let sent = 0, failed = 0;
   const dead = [];
 
   for (let i = 0; i < targets.length; i += CONCURRENCY) {
-    const batch = targets.slice(i, i + CONCURRENCY);
+    const batch = await eligibleBatch(db, targets.slice(i, i + CONCURRENCY));
     await Promise.all(batch.map(async (d) => {
       const firstEnv = tokenEnv.get(d.push_token) || c.env;
       const secondEnv = firstEnv === 'production' ? 'sandbox' : 'production';
       let r = await sendOne(firstEnv, c, d.push_token, body);
-      if (r.reason === 'ExpiredProviderToken') { providerToken = null; r = await sendOne(firstEnv, c, d.push_token, body); }
+      if (r.reason === 'ExpiredProviderToken' && (await eligibleBatch(db, [d])).length) { providerToken = null; r = await sendOne(firstEnv, c, d.push_token, body); }
       let alt = null;
       // A token minted by a debug build lives in the other APNs environment.
-      if (r.reason === 'BadDeviceToken') {
+      if (r.reason === 'BadDeviceToken' && (await eligibleBatch(db, [d])).length) {
         alt = await sendOne(secondEnv, c, d.push_token, body);
         if (alt.status === 200) { tokenEnv.set(d.push_token, secondEnv); r = alt; }
       } else if (r.status === 200) {
@@ -189,17 +175,14 @@ async function sendToDevices(db, devices, msg) {
         && (r.reason !== 'BadDeviceToken' || (alt && DEAD_REASONS.has(alt.reason)));
       if (deadHere) {
         console.warn(`[apnsPush] device ${d.id} deactivated: ${r.reason} (${firstEnv}${alt ? ` / ${secondEnv}: ${alt.reason}` : ''}, topic ${c.bundleId})`);
-        dead.push(d.id);
+        dead.push(d);
       } else {
         console.error(`[apnsPush] send failed for device ${d.id}: ${r.status} ${r.reason}${alt ? ` (${secondEnv}: ${alt.status} ${alt.reason})` : ''}`);
       }
     }));
   }
 
-  if (dead.length) {
-    await db.query('UPDATE mobile_devices SET is_active = 0 WHERE id IN (?)', [dead]);
-  }
-  return { sent, failed, disabled: dead.length };
+  return { sent, failed, disabled: await disableRejected(db, dead) };
 }
 
 function close() {
@@ -211,4 +194,4 @@ function isConfigured() {
   return !!loadConfig();
 }
 
-module.exports = { sendToDevices, isApnsToken, close, isConfigured };
+module.exports = { sendToDevices, isApnsToken, close, isConfigured, buildPayload };

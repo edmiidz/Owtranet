@@ -18,6 +18,7 @@
  * (64 hex chars), which FCM rejects. server/lib/apnsPush.js delivers those
  * directly and server/lib/push.js routes by token shape.
  */
+const { alert, eligibleBatch, eligibleDevices, disableRejected } = require('./mobilePushSessions');
 const fs = require('fs');
 const jwt = require('jsonwebtoken');
 const axios = require('axios');
@@ -79,47 +80,17 @@ function isPushToken(t) {
   return typeof t === 'string' && t.length >= 64 && t.length <= 4096 && !/\s/.test(t);
 }
 
-/** FCM data payloads must be flat string→string. */
-function stringifyData(obj) {
-  const out = {};
-  for (const [k, v] of Object.entries(obj || {})) {
-    if (v === undefined || v === null) continue;
-    out[k] = typeof v === 'object' ? JSON.stringify(v) : String(v);
-  }
-  return out;
-}
-
 function fcmErrorCode(err) {
   const details = err.response?.data?.error?.details || [];
   const d = details.find(x => x['@type']?.endsWith('FcmError'));
   return d?.errorCode || err.response?.data?.error?.status || null;
 }
 
-function buildMessage(token, msg) {
-  const body = {
-    message: {
-      token,
-      notification: { title: msg.title, body: msg.body },
-      data: stringifyData(msg.data),
-      android: {
-        priority: 'HIGH',
-        notification: {
-          channel_id: msg.channelId || 'default',
-          sound: msg.sound === null ? undefined : (msg.sound || 'default')
-        }
-      },
-      apns: {
-        headers: { 'apns-priority': '10' },
-        payload: {
-          aps: {
-            sound: msg.sound === null ? undefined : (msg.sound || 'default'),
-            badge: typeof msg.badge === 'number' ? msg.badge : undefined
-          }
-        }
-      }
-    }
-  };
-  return body;
+function buildMessage(token) {
+  return { message: {
+    token, notification: alert, data: { kind: 'notification' },
+    android: { priority: 'HIGH', ttl: '0s', notification: { channel_id: 'default', sound: 'default' } },
+  } };
 }
 
 /**
@@ -128,7 +99,7 @@ function buildMessage(token, msg) {
  * server/lib/push.js routes between the two.
  * @returns {Promise<{sent:number, failed:number, disabled:number}>}
  */
-async function sendToDevices(db, devices, msg) {
+async function sendToDevices(db, devices) {
   const targets = (devices || []).filter(d => isPushToken(d.push_token));
   if (targets.length === 0) return { sent: 0, failed: 0, disabled: 0 };
 
@@ -157,10 +128,10 @@ async function sendToDevices(db, devices, msg) {
   const dead = [];
 
   for (let i = 0; i < targets.length; i += CONCURRENCY) {
-    const batch = targets.slice(i, i + CONCURRENCY);
+    const batch = await eligibleBatch(db, targets.slice(i, i + CONCURRENCY));
     await Promise.all(batch.map(async (d) => {
       try {
-        await axios.post(url, buildMessage(d.push_token, msg), { headers, timeout: 15000 });
+        await axios.post(url, buildMessage(d.push_token), { headers, timeout: 15000 });
         sent++;
       } catch (err) {
         failed++;
@@ -169,7 +140,7 @@ async function sendToDevices(db, devices, msg) {
         // NOT here: FCM also returns it for a malformed *message*, so treating it as a
         // bad token would deactivate every device at once on a payload bug.
         if (code === 'UNREGISTERED' || code === 'SENDER_ID_MISMATCH') {
-          dead.push(d.id);
+          dead.push(d);
         } else {
           console.error('[fcmPush] send failed:', code || err.message,
             code === 'INVALID_ARGUMENT' ? JSON.stringify(err.response?.data?.error?.message) : '');
@@ -178,21 +149,15 @@ async function sendToDevices(db, devices, msg) {
     }));
   }
 
-  if (dead.length) {
-    await db.query('UPDATE mobile_devices SET is_active = 0 WHERE id IN (?)', [dead]);
-  }
-  return { sent, failed, disabled: dead.length };
+  return { sent, failed, disabled: await disableRejected(db, dead) };
 }
 
 /** Kept for callers that still address users directly; prefer server/lib/push.js. */
-async function sendPushToUsers(db, userIds, msg) {
+async function sendPushToUsers(db, userIds) {
   const ids = (Array.isArray(userIds) ? userIds : [userIds]).filter(Boolean);
   if (ids.length === 0) return { sent: 0, failed: 0, disabled: 0 };
-  const [devices] = await db.query(
-    'SELECT id, user_id, push_token FROM mobile_devices WHERE is_active = 1 AND user_id IN (?)',
-    [ids]
-  );
-  return sendToDevices(db, devices, msg);
+  const devices = await eligibleDevices(db, ids);
+  return sendToDevices(db, devices);
 }
 
 /** True when FCM credentials are configured, i.e. Android pushes can be sent. */
@@ -200,4 +165,4 @@ function isConfigured() {
   return !!loadCredentials();
 }
 
-module.exports = { sendPushToUsers, sendToDevices, isPushToken, isConfigured };
+module.exports = { sendPushToUsers, sendToDevices, isPushToken, isConfigured, buildMessage };
