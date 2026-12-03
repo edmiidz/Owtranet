@@ -4645,9 +4645,11 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
       )
     `;
 
-    // Only filter out empty content posts for feed view (dashboard)
+    // Feed view (dashboard): skip empty posts and the viewer's own private
+    // drafts ("Author Only"). Drafts still show on the forum list for the author.
     if (req.query.feed === 'true') {
       baseQuery += ` AND p.content IS NOT NULL AND p.content != ''`;
+      baseQuery += ` AND (p.visibility IS NULL OR p.visibility != 'author_only')`;
     }
 
     baseQuery += ` GROUP BY p.id`;

@@ -108,6 +108,10 @@ Mobile fixes ship with the next app build.
 
 ### Fixes
 
+- **Private drafts no longer appear on the dashboard.** A post saved as *Author
+  Only (Private Draft)* showed up in its author's recent-posts list on the
+  dashboard. The dashboard feed now leaves those posts out; the author still
+  sees them on the forum page.
 - **"Signed out of the mobile app" no longer swallows emails on instances
   without push.** With *Only when I'm away and signed out of the mobile app*, any
   registered phone stopped the email, even when this server has no FCM / APNs
