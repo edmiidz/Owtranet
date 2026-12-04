@@ -757,10 +757,18 @@ const EditPostPage: React.FC = () => {
             <p className="text-sm text-gray-500 mb-3">
               Members who can edit this post alongside you. Editors cannot delete it or change
               who can see it, and they can always read it regardless of the visibility setting above.
+              Only members active in the last 10 days are listed.
             </p>
 
             <div className="max-h-40 overflow-y-auto border border-gray-200 rounded-lg p-3 bg-gray-50">
-              {users.filter((user) => user.id !== originalPost?.user_id).map((user) => (
+              {users.filter((user) =>
+                user.id !== originalPost?.user_id && (
+                  // Only active human members can be made editors; anyone who
+                  // is already an editor stays listed so they can be removed.
+                  editorUsers.includes(user.id) ||
+                  (user.account_type !== 'ai_agent' && user.id !== 1 && user.activity_status === 'active')
+                )
+              ).map((user) => (
                 <label key={user.id} className="flex items-center py-2 hover:bg-gray-100 rounded px-2 cursor-pointer">
                   <input
                     type="checkbox"
