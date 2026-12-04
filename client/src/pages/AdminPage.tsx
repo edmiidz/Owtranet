@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -65,6 +65,22 @@ const AdminPage: React.FC = () => {
   const [agreementSignatures, setAgreementSignatures] = useState<any[]>([]);
   const [selectedAgreementVersion, setSelectedAgreementVersion] = useState<any>(null);
   const [showAgreementContent, setShowAgreementContent] = useState<any>(null);
+  const agreementDetailsRef = useRef<HTMLDivElement>(null);
+
+  // The signatures panel renders below the activity list, usually off-screen:
+  // bring it into view when a version is selected.
+  useEffect(() => {
+    if (selectedAgreementVersion?.id) {
+      agreementDetailsRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [selectedAgreementVersion?.id]);
+
+  useEffect(() => {
+    if (!showAgreementContent) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') setShowAgreementContent(null); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [showAgreementContent]);
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string>('');
   const [success, setSuccess] = useState<string>('');
@@ -2668,11 +2684,7 @@ const AdminPage: React.FC = () => {
 
             {/* Selected Agreement Details Modal/Panel */}
             {selectedAgreementVersion && (
-              <div className="card p-6 border-4 border-blue-500">
-                <div className="bg-blue-50 p-2 mb-4 rounded">
-                  <p className="text-xs">DEBUG: Details panel is showing for version {selectedAgreementVersion.version}</p>
-                  <p className="text-xs">Signatures count: {selectedAgreementVersion.signatures?.length || 0}</p>
-                </div>
+              <div ref={agreementDetailsRef} className="card p-6 scroll-mt-4">
                 <div className="flex justify-between items-center mb-4">
                   <h3 className="text-lg font-semibold text-gray-900">
                     {selectedAgreementVersion.title} v{selectedAgreementVersion.version} - Signatures
@@ -2729,33 +2741,49 @@ const AdminPage: React.FC = () => {
               </div>
             )}
 
-            {/* Agreement Content Viewer */}
+            {/* Agreement Content Viewer (modal, so it opens where the admin is looking) */}
             {showAgreementContent && (
-              <div className="card p-6">
-                <div className="flex justify-between items-center mb-6">
-                  <h3 className="text-lg font-semibold text-gray-900">
-                    Agreement Text: v{showAgreementContent.version}
-                  </h3>
-                  <button
-                    onClick={() => setShowAgreementContent(null)}
-                    className="text-gray-400 hover:text-gray-600"
-                  >
-                    <XCircle className="h-5 w-5" />
-                  </button>
-                </div>
-                
-                <div className="border border-gray-200 rounded-lg p-6 bg-gray-50">
-                  <div 
-                    className="prose prose-sm max-w-none"
-                    dangerouslySetInnerHTML={{ __html: showAgreementContent.content }}
-                  />
-                </div>
-                
-                <div className="mt-4 text-xs text-gray-500">
-                  <p>Created: {new Date(showAgreementContent.created_at).toLocaleString()}</p>
-                  <p>Status: {showAgreementContent.is_active ? 'Active' : 'Inactive'}</p>
-                  <p>Quiz Question: {showAgreementContent.quiz_question}</p>
-                  <p>Expected Answer: {showAgreementContent.quiz_correct_answer}</p>
+              <div
+                className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50"
+                onClick={() => setShowAgreementContent(null)}
+              >
+                <div
+                  role="dialog"
+                  aria-modal="true"
+                  aria-label={`${showAgreementContent.title || 'Agreement'} v${showAgreementContent.version}`}
+                  className="bg-white rounded-lg p-6 max-w-4xl w-full mx-4 max-h-[85vh] flex flex-col"
+                  onClick={(e) => e.stopPropagation()}
+                >
+                  <div className="flex justify-between items-center mb-4">
+                    <h3 className="text-lg font-semibold text-gray-900">
+                      {showAgreementContent.title || 'Agreement'} v{showAgreementContent.version}
+                    </h3>
+                    <button
+                      onClick={() => setShowAgreementContent(null)}
+                      className="text-gray-400 hover:text-gray-600"
+                      aria-label="Close"
+                    >
+                      <XCircle className="h-5 w-5" />
+                    </button>
+                  </div>
+
+                  <div className="border border-gray-200 rounded-lg p-6 bg-gray-50 overflow-y-auto">
+                    <div
+                      className="prose prose-sm max-w-none"
+                      dangerouslySetInnerHTML={{ __html: showAgreementContent.content }}
+                    />
+                  </div>
+
+                  <div className="mt-4 text-xs text-gray-500">
+                    <p>Created: {new Date(showAgreementContent.created_at).toLocaleString()}</p>
+                    <p>Status: {showAgreementContent.is_active ? 'Active' : 'Inactive'}</p>
+                    {showAgreementContent.quiz_question && (
+                      <>
+                        <p>Quiz Question: {showAgreementContent.quiz_question}</p>
+                        <p>Expected Answer: {showAgreementContent.quiz_correct_answer}</p>
+                      </>
+                    )}
+                  </div>
                 </div>
               </div>
             )}
