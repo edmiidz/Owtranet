@@ -101,6 +101,15 @@ Mobile fixes ship with the next app build.
   covers the fields, how the member is matched, and the pitfalls (no
   de-duplication, unknown addresses credit the System account, 6-week
   auto-approve).
+- **The dashboard News Stream is ordered by latest activity.** A post moves up
+  when it is created, edited (title, text or visibility) or gets a new comment,
+  and its card says "Updated" or "New comment" with the date. Edit times come
+  from the post's version history, so this needs
+  `server/migrations/add_post_revisions.sql` (above); posts from before that
+  migration rank by their creation date until they are next edited. The
+  mobile home screen uses the same order (pinned posts still first), and the
+  forum (web and app) has a new *Recently Active* sort.
+
 - **Direct messages show the time of day** (#36). Instead of "3h ago" or a
   bare date, messages and the conversation list show `2:16 PM` for today,
   `Yesterday 3:40 PM`, or `2026-09-28 3:40 PM` for older messages. Hover for
@@ -114,6 +123,10 @@ Mobile fixes ship with the next app build.
   active in the last 10 days (the Members page's "Active"); anyone who is
   already an editor stays listed so they can be removed. `GET /api/users` now
   also returns `account_type` and `activity_status`.
+- **Viewing a post no longer changes its "last updated" time.** The view
+  counter was rewriting `posts.updated_at` on every page view.
+- **Mobile: the forum's *Oldest* sort works.** The server didn't recognise it and
+  returned newest first.
 
 - **Private drafts no longer appear on the dashboard.** A post saved as *Author
   Only (Private Draft)* showed up in its author's recent-posts list on the

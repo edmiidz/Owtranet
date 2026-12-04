@@ -23,7 +23,9 @@ const DashboardPage: React.FC = () => {
     const loadDashboardData = async () => {
       try {
         // Load recent posts
-        const postsResponse = await postsApi.getPosts({ limit: 10, feed: true });
+        // Most recent activity first: a post moves up when it is edited or
+        // gets a new comment, not only when it is created.
+        const postsResponse = await postsApi.getPosts({ limit: 10, feed: true, sort: 'activity' });
         setRecentPosts(postsResponse.posts || []);
         setIsLoading(false);
       } catch (error) {
@@ -162,8 +164,14 @@ const DashboardPage: React.FC = () => {
                               </div>
                               <div className="flex items-center gap-1">
                                 <Clock className="h-4 w-4" />
-                                <span>{new Date(post.created_at).toLocaleDateString()}</span>
+                                <span>{new Date(post.created_at).toLocaleDateString('en-CA')}</span>
                               </div>
+                              {post.last_activity_type && post.last_activity_type !== 'created' && post.last_activity_at && (
+                                <span className="rounded-full bg-primary-50 px-2 py-0.5 text-xs font-medium text-primary-700">
+                                  {post.last_activity_type === 'comment' ? 'New comment' : 'Updated'}{' '}
+                                  {new Date(post.last_activity_at).toLocaleDateString('en-CA')}
+                                </span>
+                              )}
                               {post.view_count > 0 && (
                                 <div className="flex items-center gap-1">
                                   <Eye className="h-4 w-4" />

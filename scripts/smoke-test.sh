@@ -31,6 +31,7 @@ SSH_USER="${SSH_USER:-ubuntu}"
 ENDPOINTS=(
   "/api/auth/me"
   "/api/posts?limit=5"
+  "/api/posts?limit=5&feed=true&sort=activity"
   "/api/tasks?limit=5"
   "/api/tasks/activity?limit=5"
   "/api/messages/conversations"

@@ -11,6 +11,7 @@
  */
 const express = require('express');
 const { visiblePostsWhere } = require('../lib/postVisibility');
+const { postSort, activityKind } = require('../lib/postSort');
 const { isPushToken } = require('../lib/push');
 
 const MIN_APP_VERSION = process.env.MOBILE_MIN_APP_VERSION || '1.0.0';
@@ -116,10 +117,11 @@ module.exports = function createMobileRouter({ db, authenticateToken, baseCurren
       const vis = visiblePostsWhere('p', userId);
       const [posts] = await db.query(
         `SELECT p.id, p.title, p.slug, p.created_at, p.is_pinned, u.name AS author_name, u.avatar_url,
-                (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count
+                (SELECT COUNT(*) FROM comments c WHERE c.post_id = p.id) AS comment_count${postSort('activity').extraColumns}
          FROM posts p JOIN users u ON u.id = p.user_id
          WHERE ${vis.sql}
-         ORDER BY p.is_pinned DESC, p.created_at DESC LIMIT 8`, vis.params);
+         ORDER BY p.is_pinned DESC, last_activity_at DESC, p.created_at DESC LIMIT 8`, vis.params);
+      for (const post of posts) post.last_activity_type = activityKind(post);
       const [assignments] = await db.execute(
         `SELECT a.id, a.status, a.requested_at, v.title, v.version, v.agreement_type
          FROM user_agreement_assignments a JOIN agreement_versions v ON v.id = a.agreement_version_id

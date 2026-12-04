@@ -10,7 +10,8 @@ import {
   MessageCircle,
   ThumbsUp,
   Pin,
-  Lock
+  Lock,
+  Activity
 } from 'lucide-react';
 import { postsApi } from '../utils/api';
 import type { Post } from '../types';
@@ -39,6 +40,7 @@ const ForumPage: React.FC = () => {
 
   const sortOptions = [
     { value: 'recent', label: 'Most Recent', icon: Clock },
+    { value: 'activity', label: 'Recently Active', icon: Activity },
     { value: 'popular', label: 'Most Popular', icon: TrendingUp },
     { value: 'views', label: 'Most Viewed', icon: Eye },
     { value: 'unanswered', label: 'Unanswered', icon: MessageCircle },
