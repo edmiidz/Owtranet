@@ -924,6 +924,7 @@ CREATE TABLE `post_revisions` (
   `edited_by` int DEFAULT NULL,
   `edited_via` varchar(150) DEFAULT NULL,
   `change_note` varchar(500) DEFAULT NULL,
+  `is_minor` tinyint(1) NOT NULL DEFAULT '0',
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `unique_post_revision` (`post_id`,`revision_number`),

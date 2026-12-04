@@ -2,7 +2,7 @@
 // The database is stubbed; test/db/upgrade-test.sh covers the migration on real MySQL.
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { diffLines, recordRevision, ensureBaseline } = require('../server/lib/postRevisions');
+const { diffLines, recordRevision, ensureBaseline, isMinor } = require('../server/lib/postRevisions');
 
 const sqlError = (code) => Object.assign(new Error(code), { code });
 
@@ -35,8 +35,8 @@ function fakeDb({ post = { id: 7, title: 'T', content: 'a\nb', visibility: 'all_
       return [{ affectedRows: 1 }];
     }
     if (/^\s*INSERT INTO post_revisions/.test(sql)) {
-      const [postId, revision_number, title, content, visibility, edited_by, edited_via, change_note] = params;
-      state.revisions.push({ post_id: postId, revision_number, title, content, visibility, edited_by, edited_via, change_note });
+      const [postId, revision_number, title, content, visibility, edited_by, edited_via, change_note, is_minor] = params;
+      state.revisions.push({ post_id: postId, revision_number, title, content, visibility, edited_by, edited_via, change_note, is_minor });
       return [{ affectedRows: 1 }];
     }
     throw new Error(`unexpected SQL: ${sql}`);
@@ -129,6 +129,20 @@ test('recordRevision numbers the next revision after the latest', async () => {
   const last = db.state.revisions.at(-1);
   assert.equal(last.content, 'new');
   assert.equal(last.change_note, 'why');
+});
+
+test('recordRevision stores the minor flag (0 unless asked)', async () => {
+  const db = fakeDb({ revisions: [{ post_id: 7, revision_number: 1, title: 'T', content: 'old', visibility: 'all_members' }] });
+  await recordRevision(db, 7, { editedBy: 3, via: 'api:x', minor: true });
+  assert.equal(db.state.revisions.at(-1).is_minor, 1);
+  db.state.post = { ...db.state.post, content: 'newer' };
+  await recordRevision(db, 7, { editedBy: 3, via: 'web' });
+  assert.equal(db.state.revisions.at(-1).is_minor, 0);
+});
+
+test('isMinor accepts JSON and form values', () => {
+  for (const v of [true, 1, 'true', '1', 'on', 'TRUE']) assert.equal(isMinor(v), true, String(v));
+  for (const v of [false, 0, '0', 'false', '', undefined, null, 'yes please']) assert.equal(isMinor(v), false, String(v));
 });
 
 test('recordRevision skips a save that changed no tracked field', async () => {

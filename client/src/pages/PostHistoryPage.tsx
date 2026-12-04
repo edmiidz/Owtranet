@@ -175,6 +175,7 @@ const PostHistoryPage: React.FC = () => {
                     <div className="text-sm text-gray-600 mt-0.5">
                       {rev.editor ? rev.editor.name : 'Unknown editor'}
                       {via && <span className="text-gray-400"> · {via}</span>}
+                      {rev.is_minor && <span className="text-gray-400"> · minor edit</span>}
                     </div>
                     <div className="text-xs text-gray-400 mt-0.5">{formatDateTime(rev.created_at)}</div>
                     {rev.change_note && (

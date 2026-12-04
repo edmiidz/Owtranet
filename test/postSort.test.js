@@ -17,6 +17,10 @@ test('activity sort adds last_activity_at and orders by it', () => {
   assert.strictEqual(postSort('recent').extraColumns, '');
 });
 
+test('minor edits do not count as activity', () => {
+  assert.match(postSort('activity').extraColumns, /pr\.is_minor = 0/);
+});
+
 test('oldest sort is supported (the mobile app offers it)', () => {
   assert.strictEqual(postSort('oldest').orderBy, 'p.created_at ASC');
 });

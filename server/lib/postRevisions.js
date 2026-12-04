@@ -53,7 +53,9 @@ async function ensureBaseline(db, post) {
 // two saves of the same post at the same moment queue up instead of both
 // picking the same revision number; saves of different posts don't block
 // each other.
-async function recordRevision(db, postId, { editedBy, via, note } = {}) {
+// `minor` marks an edit that shouldn't move the post up the News Stream
+// (see server/lib/postSort.js). It is still a revision like any other.
+async function recordRevision(db, postId, { editedBy, via, note, minor } = {}) {
   let conn;
   try {
     conn = await db.getConnection();
@@ -85,10 +87,10 @@ async function recordRevision(db, postId, { editedBy, via, note } = {}) {
     const next = latest.length > 0 ? latest[0].revision_number + 1 : 1;
     await conn.execute(
       `INSERT INTO post_revisions
-         (post_id, revision_number, title, content, visibility, edited_by, edited_via, change_note)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         (post_id, revision_number, title, content, visibility, edited_by, edited_via, change_note, is_minor)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [postId, next, post.title, post.content || '', post.visibility || null,
-        editedBy || null, clip(via, MAX_VIA), clip(note, MAX_NOTE)]
+        editedBy || null, clip(via, MAX_VIA), clip(note, MAX_NOTE), isMinor(minor) ? 1 : 0]
     );
     await conn.commit();
     return next;
@@ -104,7 +106,7 @@ async function recordRevision(db, postId, { editedBy, via, note } = {}) {
 // Revision list, newest first, without the bodies.
 async function listRevisions(db, postId) {
   const [rows] = await db.execute(
-    `SELECT r.revision_number, r.title, r.visibility, r.edited_via, r.change_note, r.created_at,
+    `SELECT r.revision_number, r.title, r.visibility, r.edited_via, r.change_note, r.is_minor, r.created_at,
             CHAR_LENGTH(r.content) AS content_length,
             u.id AS editor_id, u.name AS editor_name, u.intranet_username AS editor_username
      FROM post_revisions r
@@ -119,7 +121,7 @@ async function listRevisions(db, postId) {
 // One revision with its body, plus the previous revision's body for diffing.
 async function getRevision(db, postId, revisionNumber) {
   const [rows] = await db.execute(
-    `SELECT r.revision_number, r.title, r.content, r.visibility, r.edited_via, r.change_note, r.created_at,
+    `SELECT r.revision_number, r.title, r.content, r.visibility, r.edited_via, r.change_note, r.is_minor, r.created_at,
             CHAR_LENGTH(r.content) AS content_length,
             u.id AS editor_id, u.name AS editor_name, u.intranet_username AS editor_username
      FROM post_revisions r
@@ -148,6 +150,11 @@ async function getRevision(db, postId, revisionNumber) {
   return revision;
 }
 
+// Accepts true, 1, "true", "1", "on" (a JSON body or a form field).
+function isMinor(value) {
+  return value === true || value === 1 || ['true', '1', 'on'].includes(String(value).toLowerCase());
+}
+
 function formatRevision(r) {
   return {
     revision_number: r.revision_number,
@@ -155,6 +162,7 @@ function formatRevision(r) {
     visibility: r.visibility,
     edited_via: r.edited_via,
     change_note: r.change_note,
+    is_minor: Boolean(r.is_minor),
     created_at: r.created_at,
     content_length: r.content_length === undefined ? undefined : Number(r.content_length),
     editor: r.editor_id
@@ -225,5 +233,6 @@ module.exports = {
   recordRevision,
   listRevisions,
   getRevision,
-  diffLines
+  diffLines,
+  isMinor
 };

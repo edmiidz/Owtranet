@@ -20,6 +20,9 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 - `server/migrations/add_post_revisions.sql`: creates `post_revisions` and stores
   each existing post's current text as its first version. Without it, editing
   posts still works but no history is kept, and the smoke test's history check fails.
+- `server/migrations/add_post_revision_minor.sql`: adds `post_revisions.is_minor`.
+  Needed by the News Stream; without it the dashboard feed fails. (A database that
+  gets `post_revisions` from `add_post_revisions.sql` in this release already has it.)
 - `server/migrations/add_agent_comms_review.sql`: lets `ai_agent_replies` record
   channel reviews. Needed only if you turn on the comms review (below).
 
@@ -109,6 +112,11 @@ Mobile fixes ship with the next app build.
   migration rank by their creation date until they are next edited. The
   mobile home screen uses the same order (pinned posts still first), and the
   forum (web and app) has a new *Recently Active* sort.
+
+- **Minor edits.** Tick *Minor edit* in the post editor (or send `minor: true` to
+  `PUT /api/v1/forum/posts/:id`) for a typo fix or for adding links between posts:
+  the edit is kept in the version history, labelled "minor edit", but doesn't
+  move the post up the News Stream.
 
 - **Direct messages show the time of day** (#36). Instead of "3h ago" or a
   bare date, messages and the conversation list show `2:16 PM` for today,

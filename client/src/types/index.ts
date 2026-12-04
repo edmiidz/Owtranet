@@ -95,6 +95,7 @@ export interface PostRevision {
   visibility: string | null;
   edited_via: string | null;
   change_note: string | null;
+  is_minor?: boolean;
   created_at: string;
   content_length?: number;
   editor: PostRevisionEditor | null;
