@@ -28,6 +28,7 @@ const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUser
 const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
 const { canUserViewPost } = require('./server/lib/postVisibility');
 const postRevisions = require('./server/lib/postRevisions'); // post version history
+const { postSort, activityKind } = require('./server/lib/postSort'); // forum / News Stream sort orders
 require('dotenv').config();
 
 if (!process.env.JWT_SECRET) {
@@ -4589,24 +4590,9 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
     const userId = req.user?.userId;
     const tagSlug = req.query.tag;
 
-    // Get sort parameter
-    const sort = req.query.sort || 'recent';
-
-    // Build ORDER BY clause based on sort
-    let orderBy = 'p.created_at DESC';
-    switch (sort) {
-      case 'popular':
-        orderBy = 'score DESC, p.created_at DESC';
-        break;
-      case 'views':
-        orderBy = 'p.view_count DESC, p.created_at DESC';
-        break;
-      case 'unanswered':
-        orderBy = 'comment_count ASC, p.created_at DESC';
-        break;
-      default:
-        orderBy = 'p.created_at DESC';
-    }
+    // Sort: recent (default), activity, popular, views, unanswered.
+    // See server/lib/postSort.js.
+    const { sort, orderBy, extraColumns } = postSort(req.query.sort);
 
     // Build query with visibility and tag filtering
     let baseQuery = `
@@ -4616,7 +4602,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
              u.avatar_url,
              u.intranet_username,
              COALESCE(SUM(l.value), 0) as score,
-             COUNT(DISTINCT c.id) as comment_count
+             COUNT(DISTINCT c.id) as comment_count${extraColumns}
       FROM posts p
       JOIN users u ON p.user_id = u.id
       LEFT JOIN likes l ON l.likeable_type = 'post' AND l.likeable_id = p.id
@@ -4690,6 +4676,7 @@ app.get('/api/posts', authenticateToken, async (req, res) => {
     // Add tags to posts
     const postsWithTags = posts.map(post => ({
       ...post,
+      ...(sort === 'activity' ? { last_activity_type: activityKind(post) } : {}),
       tags: postTags[post.id] || []
     }));
 
@@ -4831,7 +4818,9 @@ app.get('/api/posts/:slug', authenticateToken, async (req, res) => {
     // If we get here, user has permission to view the post
     // Increment view count only for authorized views
     await db.execute(
-      'UPDATE posts SET view_count = view_count + 1 WHERE slug = ?',
+      // Keep updated_at: it means "last edited", and ON UPDATE would bump it
+      // on every view.
+      'UPDATE posts SET view_count = view_count + 1, updated_at = updated_at WHERE slug = ?',
       [slug]
     );
     

@@ -9,7 +9,7 @@ import { timeAgo } from '@/lib/format';
 import { Avatar, Button, Chip, Empty, ErrorBox, IconButton, Input, Loading, Screen } from '@/components/ui';
 import { useTheme } from '@/theme';
 
-const SORTS = [['recent', 'Recent'], ['popular', 'Popular'], ['unanswered', 'Unanswered'], ['oldest', 'Oldest']] as const;
+const SORTS = [['recent', 'Recent'], ['activity', 'Active'], ['popular', 'Popular'], ['unanswered', 'Unanswered'], ['oldest', 'Oldest']] as const;
 
 export default function ForumScreen() {
   const t = useTheme();

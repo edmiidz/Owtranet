@@ -137,6 +137,9 @@ export interface Post {
   comments?: Comment[];
   score?: number;
   comment_count?: number;
+  // Only with sort=activity (see server/lib/postSort.js).
+  last_activity_at?: string;
+  last_activity_type?: 'created' | 'edited' | 'comment';
   visibility?: 'all_members' | 'specific_members' | 'author_only';
   visible_to_users?: number[];
   visible_to_users_details?: Array<{id: number; name: string; github_username?: string}>;
