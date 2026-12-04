@@ -4883,6 +4883,11 @@ app.get('/api/posts/:slug', authenticateToken, async (req, res) => {
   }
 });
 
+// Longest comment body accepted on create and edit. AI agent replies run to
+// ~8k tokens (~32k chars), so creating and editing must share one cap or an
+// agent's comment can't be edited. `content` and `content_html` are TEXT (64 KB).
+const COMMENT_MAX_LENGTH = 32000;
+
 // Create comment
 // Add a comment to a post as `user` (JWT payload or API acting-user context):
 // insert, process @mentions, notify the post author (in-app + email if they
@@ -4994,11 +4999,12 @@ const agentResponder = createAgentResponder({
 });
 
 app.post('/api/posts/:postId/comments', authenticateToken, [
-  body('content').notEmpty()
+  body('content').trim().isLength({ min: 1, max: COMMENT_MAX_LENGTH })
+    .withMessage(`Comment must be 1-${COMMENT_MAX_LENGTH} characters`)
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
-    return res.status(400).json({ errors: errors.array() });
+    return res.status(400).json({ error: errors.array()[0].msg, errors: errors.array() });
   }
 
   try {
@@ -5019,12 +5025,13 @@ app.post('/api/posts/:postId/comments', authenticateToken, [
 
 // Edit comment
 app.put('/api/comments/:id', authenticateToken, [
-  body('content').trim().isLength({ min: 5, max: 2000 })
+  body('content').trim().isLength({ min: 5, max: COMMENT_MAX_LENGTH })
+    .withMessage(`Comment must be 5-${COMMENT_MAX_LENGTH} characters`)
 ], async (req, res) => {
   try {
     const errors = validationResult(req);
     if (!errors.isEmpty()) {
-      return res.status(400).json({ errors: errors.array() });
+      return res.status(400).json({ error: errors.array()[0].msg, errors: errors.array() });
     }
 
     const { id } = req.params;
@@ -10379,7 +10386,7 @@ app.delete('/api/v1/deliverables/:id', authenticateApiToken, async (req, res) =>
 // token (acting_user permission) must supply one so a comment is never posted
 // as the token's service account (same rule as direct messages).
 app.post('/api/v1/forum/posts/:postId/comments', authenticateApiToken, [
-  body('content').isString().trim().isLength({ min: 10, max: 5000 }).withMessage('content must be 10-5000 characters'),
+  body('content').isString().trim().isLength({ min: 10, max: COMMENT_MAX_LENGTH }).withMessage(`content must be 10-${COMMENT_MAX_LENGTH} characters`),
   body('parent_comment_id').optional({ values: 'falsy' }).isInt().withMessage('parent_comment_id must be a comment id')
 ], async (req, res) => {
   const errors = validationResult(req);
@@ -10476,7 +10483,8 @@ app.get('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
 
 // Update comment
 app.put('/api/v1/comments/:id', authenticateApiToken, [
-  body('content').optional().isLength({ min: 10, max: 5000 })
+  body('content').optional().isLength({ min: 10, max: COMMENT_MAX_LENGTH })
+    .withMessage(`content must be 10-${COMMENT_MAX_LENGTH} characters`)
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
