@@ -11711,7 +11711,15 @@ app.get('/api/user/api-token', authenticateToken, async (req, res) => {
 app.get('/api/users', authenticateToken, async (req, res) => {
   try {
     const [users] = await db.execute(
-      `SELECT id, email, name, github_username, intranet_username, avatar_url, role
+      // activity_status uses the Members page's 10-day window, but on the
+      // later of last_login and last_active_at (a long-lived session keeps
+      // stamping last_active_at without a fresh login).
+      `SELECT id, email, name, github_username, intranet_username, avatar_url, role, account_type,
+              CASE
+                WHEN GREATEST(COALESCE(last_login, '1970-01-01'), COALESCE(last_active_at, '1970-01-01'))
+                     >= DATE_SUB(NOW(), INTERVAL 10 DAY) THEN 'active'
+                ELSE 'inactive'
+              END AS activity_status
        FROM users
        WHERE role IN ('user', 'admin', 'moderator')
        ORDER BY name ASC`

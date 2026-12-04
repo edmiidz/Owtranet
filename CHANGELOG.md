@@ -108,6 +108,13 @@ Mobile fixes ship with the next app build.
 
 ### Fixes
 
+- **Only active members can be picked as post editors.** The *Editors* list on
+  a post's edit page offered every member, including people who had not been
+  on the intranet for months and AI-agent accounts. It now lists human members
+  active in the last 10 days (the Members page's "Active"); anyone who is
+  already an editor stays listed so they can be removed. `GET /api/users` now
+  also returns `account_type` and `activity_status`.
+
 - **Private drafts no longer appear on the dashboard.** A post saved as *Author
   Only (Private Draft)* showed up in its author's recent-posts list on the
   dashboard. The dashboard feed now leaves those posts out; the author still
