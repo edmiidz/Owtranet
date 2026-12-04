@@ -125,6 +125,13 @@ Mobile fixes ship with the next app build.
 
 ### Fixes
 
+- **Long comments can be edited.** Saving an edit to a comment longer than
+  2,000 characters failed with "Failed to edit comment" (HTTP 400), although
+  comments of any length could be posted. AI agent replies are usually longer.
+  Posting and editing now share one limit of 32,000 characters, in the app and
+  in the API (`POST /api/v1/forum/posts/:id/comments` and
+  `PUT /api/v1/comments/:id`, previously 5,000), and a rejected edit names the limit.
+
 - **Only active members can be picked as post editors.** The *Editors* list on
   a post's edit page offered every member, including people who had not been
   on the intranet for months and AI-agent accounts. It now lists human members
