@@ -21,6 +21,9 @@ CREATE TABLE IF NOT EXISTS `post_revisions` (
   -- 'web' | 'api:<token name>' | 'restore' | 'baseline'
   `edited_via` varchar(150) DEFAULT NULL,
   `change_note` varchar(500) DEFAULT NULL,
+  -- 1 = minor edit: kept in history, doesn't move the post up the News Stream
+  -- (add_post_revision_minor.sql adds it where this table already exists).
+  `is_minor` tinyint(1) NOT NULL DEFAULT 0,
   `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (`id`),
   UNIQUE KEY `unique_post_revision` (`post_id`,`revision_number`),

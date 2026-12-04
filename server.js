@@ -4134,7 +4134,8 @@ app.put('/api/posts/:id', authenticateToken, [
       attachment_mime_type,
       attachment_size,
       remove_attachment,
-      change_note
+      change_note,
+      minor
     } = req.body;
 
     // Check if post exists and user has permission to edit
@@ -4221,7 +4222,7 @@ app.put('/api/posts/:id', authenticateToken, [
     await postRevisions.ensureBaseline(db, post);
     await db.execute(updateQuery, updateParams);
     await postRevisions.recordRevision(db, parseInt(id), {
-      editedBy: req.user.userId, via: 'web', note: change_note
+      editedBy: req.user.userId, via: 'web', note: change_note, minor
     });
 
     const [oldTagRows] = await db.execute(
@@ -9224,7 +9225,8 @@ app.put('/api/v1/forum/posts/:id', authenticateApiToken, [
       tags, 
       visibility,
       priority = 'normal',
-      change_note
+      change_note,
+      minor
     } = req.body;
 
     // Build update query dynamically
@@ -9260,7 +9262,8 @@ app.put('/api/v1/forum/posts/:id', authenticateApiToken, [
       await postRevisions.recordRevision(db, postId, {
         editedBy: req.user ? req.user.userId : null,
         via: `api:${req.apiToken.name}`,
-        note: change_note
+        note: change_note,
+        minor
       });
     }
 

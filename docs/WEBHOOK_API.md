@@ -157,7 +157,9 @@ PUT /api/v1/forum/posts/:id
 
 Body — all fields optional: `title` (5–200), `content` (10–50,000), `tags`
 (array, full replace), `visibility`, `priority`, `change_note` (≤ 500 chars, an
-optional "why" saved in the post's version history). A token may update **its own**
+optional "why" saved in the post's version history), `minor` (`true` for a small
+fix, such as a typo or adding links to other posts: the edit is kept in history
+but doesn't move the post up the dashboard News Stream). A token may update **its own**
 posts; an admin-scoped token (`permissions.admin === true`) may update any post.
 
 ### Version history
@@ -172,8 +174,8 @@ GET /api/v1/forum/posts/:id/revisions/:n     → { post_id, revision }          
 
 Each revision has `revision_number`, `title`, `visibility`, `editor`
 (`{id, name, username}`, or `null` for the baseline of a post that predates history),
-`edited_via` (`web`, `api:<token name>`, `restore` or `baseline`), `change_note`
-and `created_at`. The single-revision response adds `content`,
+`edited_via` (`web`, `api:<token name>`, `restore` or `baseline`), `change_note`,
+`is_minor` and `created_at`. The single-revision response adds `content`,
 `previous_revision_number` and `diff: { title_changed, previous_title, lines: [{type: 'same'|'added'|'removed', text}] }`.
 
 Readable by the post's author, its co-editors, and admin-scoped tokens; anyone else
