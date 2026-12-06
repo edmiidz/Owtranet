@@ -31,7 +31,28 @@ intranet tools), `FIREBASE_ANDROID_APP_ID` / `FIREBASE_TESTER_GROUP` (Android te
 distribution), `AGENT_COMMS_REVIEW_HANDLE` / `AGENT_COMMS_REVIEW_GROUPS` (comms review).
 Mobile fixes ship with the next app build.
 
+Webmail MCP users should update the Owtranet API and worker together. Run
+`npm ci` in `mcp-webmail/`. For local stdio, select `INTRANET_BASE_URL`
+and run `npm run login` once per instance to create an origin-specific session.
+For hosted HTTP, the app needs `MCP_WEBMAIL_USER_ID`, `MCP_WEBMAIL_ACCOUNT_ID`,
+and a new `MCP_WEBMAIL_API_TOKEN` shared only with the worker. Give remote
+clients the separate `MCP_WEBMAIL_SECRET`. Remove the workspace signing key
+from the worker’s environment and restrict its access to the app configuration.
+See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
+
 ### Added
+
+- **Page through older Webmail messages from an MCP client.** List and search
+  can now return a continuation cursor. Results identify both the folder
+  and the IMAP UID, so a nested-folder search can lead directly to the right
+  message. Existing calls still receive a header array.
+- **Find the draft an agent just saved.** Webmail now saves a plain-text draft
+  through IMAP. An acknowledged save returns its Message-ID. Search Drafts for
+  that receipt to retrieve the draft. An interrupted write can be checked in
+  Drafts before retrying.
+- **Attachment metadata for agent reads.** The Webmail API supplies file names,
+  types and sizes to the MCP without transferring attachment contents across
+  the HTTP boundary. Ordinary Webmail clients keep their existing download path.
 
 - **Instance agents and personas without editing core.** An instance can define
   its own AI agents in `$INSTANCE_DIR/agents.js`: new agents, replacements for
