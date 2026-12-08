@@ -56,7 +56,16 @@ const WRITE_EXCLUDE = new Set([
   'POST /api/mobile/devices',
   'DELETE /api/mobile/devices/:token',
   'POST /api/mobile/ai/session',
-  'POST /api/presence'
+  'POST /api/presence',
+  // Connect to your AI. An MCP request is a lookup over POST; any write it makes
+  // goes through /api/v1 and is recorded there. Connecting and disconnecting an
+  // assistant are recorded by server/lib/oauthConnector.js (ai_connector.*).
+  'POST /api/mcp/',
+  'POST /api/oauth/register',
+  'POST /api/oauth/authorize',
+  'POST /api/oauth/token',
+  'POST /api/oauth/revoke',
+  'DELETE /api/oauth/connections/:id'
 ]);
 
 // GET routes that are reads of one resource ({ type, id: param name }) or

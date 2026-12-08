@@ -83,6 +83,17 @@ Fresh database: `db/schema.sql` → `db/seed.sql` → `node scripts/create-admin
   Optional comms review: the `AGENT_COMMS_REVIEW_HANDLE` agent reads new
   all-members posts (and the `AGENT_COMMS_REVIEW_GROUPS` channels, hourly) and
   asks for missing context (`source_type` `comms_review` / `channel_review`).
+- **Connect your AI** (docs/CONNECT_YOUR_AI.md): `/api/mcp` is an MCP server
+  for Claude, ChatGPT and Claude Code, signed in with OAuth
+  (`server/lib/oauthConnector.js`, `server/routes/oauth.js`, consent page
+  `/oauth/authorize`). Its tools (`server/lib/mcpTools.js`) only call `/api/v1`
+  with the member's own token, and `authenticateApiToken` accepts connector
+  tokens (`owt_at_…`). So access rules belong in the `/api/v1` routes, never in
+  the tools; a new API capability becomes a tool by adding one entry there.
+- **Default articles**: `content/articles/*.md` are installed as forum posts at
+  startup by `server/lib/defaultArticles.js` (placeholders like `{{BASE_URL}}`
+  filled per instance; admins' edits and deletions are respected). Ship content
+  for every community this way, not as a seed dump or migration.
 - **`server/lib/scheduledEmails.js`** + `server/cron/scheduledEmailSender.js`:
   scheduled webmail sends (times in UTC).
 - **`server/lib/emailNotifications.js`**: whether a mention/comment/DM is also
