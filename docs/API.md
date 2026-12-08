@@ -82,7 +82,8 @@ in the web app, and nothing more:
 A token stops working when its member can no longer sign in: deactivated or
 pending members get `403 Invalid or expired API token`, and a member who still
 has to sign the team agreement gets `403` with `requiresAgreement: true` until
-they do. Integration tokens owned by the System account are exempt.
+they do. Tokens owned by a service account (role `system`, such as user 1, the
+System account) are exempt.
 
 An automated caller (a voice agent, a cron, a bot) should use an **integration
 token**, never a personal token copied from someone's profile: if its owner makes

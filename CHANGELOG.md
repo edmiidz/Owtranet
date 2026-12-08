@@ -172,7 +172,8 @@ Mobile fixes ship with the next app build.
 - **A deactivated or pending member's API tokens stop working.** Tokens used to keep
   their access after the member was deactivated. Now they get `403`, and a member who
   still has to sign the team agreement gets `403` with `requiresAgreement` until they
-  do. Integration tokens owned by the System account are unaffected.
+  do. Tokens owned by a service account (role `system`, such as the System account)
+  are unaffected.
 
 - **Only active members can be picked as post editors.** The *Editors* list on
   a post's edit page offered every member, including people who had not been

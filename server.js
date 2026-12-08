@@ -527,10 +527,11 @@ async function authenticateApiToken(req, res, next) {
 
     // The token acts as its owner, so it only works while the owner could sign
     // in: a deactivated or pending member's tokens stop working with them.
-    // Integration tokens owned by user 1, the System account, are the exception.
+    // Tokens owned by a service account (role 'system': user 1, or an account
+    // an operator made for an automation) are the exception: those never sign in.
     const [owners] = await db.execute('SELECT * FROM users WHERE id = ?', [apiToken.created_by]);
     const owner = owners[0];
-    const isSystemOwner = owner && owner.id === 1 && owner.role === 'system';
+    const isSystemOwner = owner && owner.role === 'system';
     if (!owner || (!isSystemOwner && !oauthConnector.isActiveRole(owner.role))) {
       if (owner && owner.role === 'pending_agreement') {
         return res.status(403).json({ error: 'Sign the team agreement in the web app before using the API', requiresAgreement: true });
