@@ -60,6 +60,7 @@ SERVER_PATHS=(
   "scripts/"
   "server/"
   "db/"
+  "content/"
   "mcp-webmail/"
 )
 

@@ -54,7 +54,7 @@ magic: to host a second organisation, deploy it again.
 | **E-mail** | Company mailboxes on your own Postfix/Dovecot with built-in webmail and scheduled sends, or per member Microsoft 365 / Google Workspace |
 | **AI agents** | Tag `@assistant` in a thread, channel or DM and a Claude-powered teammate answers; optional ElevenLabs voice agent that can use the intranet through webhooks |
 | **Search** | Global search over posts, comments and members, plus Markdown docs swept in from GitHub repos |
-| **API** | Token-authenticated `/api/v1/*` for posts, comments, members, tasks, DMs, channels, ledger and deliverables ([docs/WEBHOOK_API.md](docs/WEBHOOK_API.md)) |
+| **API** | Token-authenticated `/api/v1/*` for posts, comments, members, tasks, DMs, channels, ledger and deliverables ([docs/API.md](docs/API.md)); Claude, ChatGPT and Claude Code connect through `/api/mcp` ([docs/CONNECT_YOUR_AI.md](docs/CONNECT_YOUR_AI.md)) |
 | **Mobile** | Expo / React Native app for iOS and Android, one app for every instance ([docs/MOBILE_APP.md](docs/MOBILE_APP.md)) |
 | **Extras** | Chrome extension for posting from any page (`extensions/post-creator`), MCP server exposing webmail to AI agents (`mcp-webmail/`) |
 

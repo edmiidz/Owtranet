@@ -64,7 +64,7 @@ segments are still never overwritten automatically.
 
 Anything posted to the forum is picked up by the radio worker, so automated
 reports (CI summaries, weekly digests…) only need to create an ordinary post via
-`POST /api/v1/forum/posts` (see `docs/WEBHOOK_API.md`). Write them in plain,
+`POST /api/v1/forum/posts` (see `docs/API.md`). Write them in plain,
 spoken-friendly prose and they inherit the post's visibility rules.
 
 ## API added
@@ -92,7 +92,7 @@ The "Call AI" button (Home card + More → Team) opens a live **WebRTC** voice c
 workspace's ElevenLabs agent, via the official `@elevenlabs/react-native` SDK on top of
 `@livekit/react-native`. The agent is one you create in your own ElevenLabs account; its
 webhook tools call this server's token-authenticated `/api/v1/*` endpoints
-(forum posts, member directory, tasks, direct messages — see `docs/WEBHOOK_API.md`). The
+(forum posts, member directory, tasks, direct messages — see `docs/API.md`). The
 tools, prompt and API secret are defined in `server/scripts/syncElevenLabsAgentTools.js`;
 re-run it (on the box, it reads `.env`) after changing the agent or the v1 API.
 It also brings your other ElevenLabs agents up to date: any agent that already uses one
