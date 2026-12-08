@@ -434,6 +434,8 @@ function authenticateToken(req, res, next) {
       '/api/agreements/status',
       '/api/agreements/sign',
       '/api/agreements/current',
+      '/api/agreements/mine',
+      '/api/agreements/assignment/',
       '/api/auth/logout',
       '/api/auth/me',
       '/api/presence'
@@ -1669,20 +1671,48 @@ app.get('/api/auth/crm-token', authenticateToken, (req, res) => {
 // Create invite code (admin only)
 app.post('/api/invites', authenticateToken, requireAdmin, [
   body('email').isEmail().optional(),
-  body('name').notEmpty().trim().optional()
+  body('name').notEmpty().trim().optional(),
+  body('agreement_version_id').optional({ nullable: true, checkFalsy: true }).isInt({ min: 1 })
 ], async (req, res) => {
   try {
+    const errors = validationResult(req);
+    if (!errors.isEmpty()) {
+      return res.status(400).json({ errors: errors.array() });
+    }
     const { email, name, expires_days = 7 } = req.body;
-    
+
+    // Optional: the agreement this person joins under. Empty = the active team
+    // agreement (the default). Otherwise it must be an employment/custom version;
+    // the invitee signs it instead of the team agreement before getting access.
+    let inviteAgreement = null;
+    if (req.body.agreement_version_id) {
+      const [versions] = await db.execute(
+        'SELECT id, version, title, agreement_type FROM agreement_versions WHERE id = ?',
+        [parseInt(req.body.agreement_version_id)]
+      );
+      if (versions.length === 0) {
+        return res.status(400).json({ error: 'Agreement version not found' });
+      }
+      if (versions[0].agreement_type === 'team') {
+        return res.status(400).json({ error: 'Leave the agreement empty to invite under the active team agreement' });
+      }
+      inviteAgreement = versions[0];
+    }
+
     // Generate unique invite code
     const inviteCode = crypto.randomBytes(16).toString('hex');
     const expiresAt = new Date();
     expiresAt.setDate(expiresAt.getDate() + expires_days);
-    
-    const [result] = await db.execute(
-      'INSERT INTO invite_codes (code, created_by, email, name, expires_at) VALUES (?, ?, ?, ?, ?)',
-      [inviteCode, req.user.userId, email || null, name || null, expiresAt]
-    );
+
+    const [result] = inviteAgreement
+      ? await db.execute(
+          'INSERT INTO invite_codes (code, created_by, email, name, agreement_version_id, expires_at) VALUES (?, ?, ?, ?, ?, ?)',
+          [inviteCode, req.user.userId, email || null, name || null, inviteAgreement.id, expiresAt]
+        )
+      : await db.execute(
+          'INSERT INTO invite_codes (code, created_by, email, name, expires_at) VALUES (?, ?, ?, ?, ?)',
+          [inviteCode, req.user.userId, email || null, name || null, expiresAt]
+        );
     
     const inviteUrl = `${process.env.BASE_URL}/register?invite=${inviteCode}`;
     
@@ -1712,7 +1742,9 @@ Your personal invitation link:
 ${inviteUrl}
 
 This invitation expires in ${expires_days} days (${expiresAt.toLocaleDateString()}).
-
+${inviteAgreement ? `
+You are invited under the ${inviteAgreement.title} (${inviteAgreement.version}). After you create your account you'll be shown it to review and sign before you can see the rest of the site. If anything in it doesn't fit your situation, tell ${adminName} before signing: it can be changed.
+` : ''}
 What is ${SITE_NAME}?
 • Team collaboration and knowledge sharing platform
 • Internal forum for questions and discussions
@@ -1741,7 +1773,9 @@ ${SITE_TEAM}
             </div>
             
             <p><em>This invitation expires in ${expires_days} days (${expiresAt.toLocaleDateString()}).</em></p>
-            
+            ${inviteAgreement ? `
+            <p>You are invited under the <strong>${inviteAgreement.title}</strong> (${inviteAgreement.version}). After you create your account you'll be shown it to review and sign before you can see the rest of the site. If anything in it doesn't fit your situation, tell ${adminName} before signing: it can be changed.</p>
+            ` : ''}
             <h3 style="color: #374151;">What is ${SITE_NAME}?</h3>
             <ul style="color: #6b7280;">
               <li>Team collaboration and knowledge sharing platform</li>
@@ -1773,6 +1807,7 @@ ${SITE_TEAM}
         : emailSent ? 'Invite code created and email sent!'
         : 'Invite code created, but the email could not be sent. Share the link instead.',
       inviteId: result.insertId,
+      agreement: inviteAgreement,
       code: inviteCode,
       url: inviteUrl,
       expires_at: expiresAt,
@@ -1788,10 +1823,12 @@ ${SITE_TEAM}
 app.get('/api/invites', authenticateToken, requireAdmin, async (req, res) => {
   try {
     const [invites] = await db.execute(`
-      SELECT ic.*, u.name as created_by_name, ub.name as used_by_name
+      SELECT ic.*, u.name as created_by_name, ub.name as used_by_name,
+             av.title as agreement_title, av.version as agreement_version
       FROM invite_codes ic
       JOIN users u ON ic.created_by = u.id
       LEFT JOIN users ub ON ic.used_by = ub.id
+      LEFT JOIN agreement_versions av ON ic.agreement_version_id = av.id
       ORDER BY ic.created_at DESC
     `);
     
@@ -1922,11 +1959,20 @@ app.get('/api/invites/:code/validate', async (req, res) => {
     }
     
     const invite = invites[0];
+    let agreement = null;
+    if (invite.agreement_version_id) {
+      const [versions] = await db.execute(
+        'SELECT version, title FROM agreement_versions WHERE id = ?',
+        [invite.agreement_version_id]
+      );
+      agreement = versions[0] || null;
+    }
     res.json({
       valid: true,
       email: invite.email,
       name: invite.name,
-      expires_at: invite.expires_at
+      expires_at: invite.expires_at,
+      agreement
     });
   } catch (error) {
     console.error('Validate invite error:', error);
@@ -12098,12 +12144,34 @@ app.get('/api/auth/verify-email/:token', async (req, res) => {
       if (e.code !== 'ER_NO_SUCH_TABLE') throw e;
     }
 
+    // The agreement chosen on their invite (invite_codes.agreement_version_id):
+    // it replaces the team agreement for this person, and they stay at
+    // pending_agreement until they sign it.
+    let inviteAgreementId = null;
+    let inviteCreatedBy = null;
+    if (user.invite_code) {
+      try {
+        const [rows] = await db.execute(
+          `SELECT ic.agreement_version_id, ic.created_by FROM invite_codes ic
+           JOIN agreement_versions av ON av.id = ic.agreement_version_id
+           WHERE ic.code = ? AND av.agreement_type <> 'team'`,
+          [user.invite_code]
+        );
+        inviteAgreementId = rows[0]?.agreement_version_id || null;
+        inviteCreatedBy = rows[0]?.created_by || null;
+      } catch (e) {
+        if (e.code !== 'ER_BAD_FIELD_ERROR') throw e;
+      }
+    }
+
     // Check if agreement is required
     const [activeAgreement] = await db.execute(
       'SELECT id FROM agreement_versions WHERE is_active = 1 LIMIT 1'
     );
 
-    const requiresAgreement = emailInvites.length === 0 && activeAgreement.length > 0;
+    const requiresAgreement = inviteAgreementId
+      ? true
+      : emailInvites.length === 0 && activeAgreement.length > 0;
     const newRole = requiresAgreement ? 'pending_agreement' : 'user';
 
     // Mark email as verified and update role
@@ -12116,6 +12184,14 @@ app.get('/api/auth/verify-email/:token', async (req, res) => {
       targetUserId: user.id, oldRole: user.role, newRole,
       changedBy: user.id, reason: 'email verified', req
     });
+
+    if (inviteAgreementId) {
+      try {
+        await assignAgreementToUsers(inviteAgreementId, [user.id], inviteCreatedBy, { gatesAccess: true });
+      } catch (assignError) {
+        console.error('Failed to assign invite agreement', inviteAgreementId, 'to user', user.id, assignError);
+      }
+    }
 
     // Convert email invites into real assignments (sends the sign-link emails),
     // then consume them.
@@ -12255,6 +12331,23 @@ app.post('/api/agreements/sign', authenticateToken, [
     const userId = req.user.userId;
     const { full_name, email, quiz_answer, digital_signature, confirmations } = req.body;
     const ip_address = req.ip;
+
+    // Someone whose access depends on a gated assignment (e.g. the agreement on
+    // their invite) is not under the team agreement: never collect it from them.
+    try {
+      const [gated] = await db.execute(
+        'SELECT id FROM user_agreement_assignments WHERE user_id = ? AND gates_access = 1 AND status = "pending" LIMIT 1',
+        [userId]
+      );
+      if (gated.length > 0) {
+        return res.status(409).json({
+          error: 'The team agreement does not apply to you: please sign the agreement you were invited under.',
+          assignment_id: gated[0].id
+        });
+      }
+    } catch (e) {
+      if (e.code !== 'ER_BAD_FIELD_ERROR') throw e;
+    }
 
     // Get current active agreement
     const [currentVersion] = await db.execute(
@@ -12838,8 +12931,11 @@ function buildPayrollColumns(requiredFields, payroll) {
 }
 
 // Create assignments for a version and email each user a link. Shared by the
-// create-version route and the explicit assign route. Returns per-user results.
-async function assignAgreementToUsers(versionId, userIds, requestedBy) {
+// create-version route, the explicit assign route and invite sign-up. Returns
+// per-user results. gatesAccess: signing this assignment is what lets a
+// pending_agreement member in (see the assignment sign route). It never locks
+// out a member who already has access.
+async function assignAgreementToUsers(versionId, userIds, requestedBy, { gatesAccess = false } = {}) {
   const [versions] = await db.execute('SELECT * FROM agreement_versions WHERE id = ?', [versionId]);
   if (versions.length === 0) throw new Error('Agreement version not found');
   const version = versions[0];
@@ -12867,20 +12963,23 @@ async function assignAgreementToUsers(versionId, userIds, requestedBy) {
         }
         // Re-activate a cancelled assignment, or resend for a pending one
         await db.execute(
-          'UPDATE user_agreement_assignments SET status = "pending", requested_by = ?, requested_at = NOW() WHERE id = ?',
-          [requestedBy, existing[0].id]
+          'UPDATE user_agreement_assignments SET status = "pending", gates_access = ?, requested_by = ?, requested_at = NOW() WHERE id = ?',
+          [gatesAccess ? 1 : 0, requestedBy, existing[0].id]
         );
         assignmentId = existing[0].id;
       } else {
         const [ins] = await db.execute(
-          'INSERT INTO user_agreement_assignments (user_id, agreement_version_id, requested_by) VALUES (?, ?, ?)',
-          [userId, versionId, requestedBy]
+          'INSERT INTO user_agreement_assignments (user_id, agreement_version_id, gates_access, requested_by) VALUES (?, ?, ?, ?)',
+          [userId, versionId, gatesAccess ? 1 : 0, requestedBy]
         );
         assignmentId = ins.insertId;
       }
 
       try {
         const agreementUrl = `${BASE_URL}/agreements/${assignmentId}`;
+        const accessNote = gatesAccess
+          ? `You'll have access to ${SITE_NAME} as soon as you sign it. If anything in it doesn't fit your situation, say so before signing: it can be changed.`
+          : 'Your platform access is not affected — you can sign at your convenience, but please do so promptly.';
         const emailSubject = `Agreement ready for your signature: ${version.title}`;
         const emailText = `Hi ${user.name},
 
@@ -12890,7 +12989,7 @@ An agreement is ready for your review and signature on ${SITE_NAME}:
 
 Please log in and sign it here: ${agreementUrl}
 
-Your platform access is not affected — you can sign at your convenience, but please do so promptly.
+${accessNote}
 
 Best regards,
 ${SITE_TEAM}`;
@@ -12904,7 +13003,7 @@ ${SITE_TEAM}`;
               Review &amp; Sign
             </a>
           </p>
-          <p>Your platform access is not affected — you can sign at your convenience, but please do so promptly.</p>
+          <p>${accessNote}</p>
           <hr>
           <p>Best regards,<br>${SITE_TEAM}</p>
         `;
@@ -12926,7 +13025,7 @@ ${SITE_TEAM}`;
 app.get('/api/agreements/mine', authenticateToken, async (req, res) => {
   try {
     const [rows] = await db.execute(`
-      SELECT uaa.id, uaa.status, uaa.requested_at, uaa.signed_at, uaa.user_agreement_id,
+      SELECT uaa.id, uaa.status, uaa.gates_access, uaa.requested_at, uaa.signed_at, uaa.user_agreement_id,
              av.id as agreement_version_id, av.version, av.title, av.agreement_type
       FROM user_agreement_assignments uaa
       JOIN agreement_versions av ON uaa.agreement_version_id = av.id
@@ -12947,7 +13046,7 @@ app.get('/api/agreements/assignment/:assignmentId', authenticateToken, async (re
     if (isNaN(assignmentId)) return res.status(400).json({ error: 'Invalid assignment ID' });
 
     const [rows] = await db.execute(`
-      SELECT uaa.id, uaa.user_id, uaa.status, uaa.requested_at, uaa.signed_at, uaa.user_agreement_id,
+      SELECT uaa.id, uaa.user_id, uaa.status, uaa.gates_access, uaa.requested_at, uaa.signed_at, uaa.user_agreement_id,
              av.id as agreement_version_id, av.version, av.title, av.content, av.agreement_type,
              av.quiz_question, av.required_fields, av.confirmations
       FROM user_agreement_assignments uaa
@@ -12973,7 +13072,9 @@ app.get('/api/agreements/assignment/:assignmentId', authenticateToken, async (re
 });
 
 // User: sign an assigned agreement. Inserts user_agreements + user_payroll_details
-// + updates the assignment in ONE transaction. Never changes the user's role.
+// + updates the assignment in ONE transaction. The only role change: a
+// pending_agreement member who has just signed their last gated assignment
+// (gates_access = 1, e.g. the agreement on their invite) becomes 'user'.
 app.post('/api/agreements/assignment/:assignmentId/sign', authenticateToken, [
   body('full_name').notEmpty().trim(),
   body('email').isEmail(),
@@ -12988,7 +13089,7 @@ app.post('/api/agreements/assignment/:assignmentId/sign', authenticateToken, [
     if (isNaN(assignmentId)) return res.status(400).json({ error: 'Invalid assignment ID' });
 
     const [rows] = await db.execute(`
-      SELECT uaa.id, uaa.user_id, uaa.status,
+      SELECT uaa.id, uaa.user_id, uaa.status, uaa.gates_access,
              av.id as agreement_version_id, av.version, av.title, av.agreement_type,
              av.quiz_question, av.quiz_correct_answer, av.required_fields, av.confirmations
       FROM user_agreement_assignments uaa
@@ -13077,7 +13178,28 @@ app.post('/api/agreements/assignment/:assignmentId/sign', authenticateToken, [
         [userAgreementId, assignmentId]
       );
 
+      let promoted = false;
+      if (assignment.gates_access) {
+        const [stillPending] = await conn.execute(
+          'SELECT COUNT(*) AS n FROM user_agreement_assignments WHERE user_id = ? AND gates_access = 1 AND status = "pending"',
+          [assignment.user_id]
+        );
+        if (Number(stillPending[0].n) === 0) {
+          const [upd] = await conn.execute(
+            'UPDATE users SET role = "user" WHERE id = ? AND role = "pending_agreement"',
+            [assignment.user_id]
+          );
+          promoted = upd.affectedRows > 0;
+        }
+      }
+
       await conn.commit();
+      if (promoted) {
+        await logRoleChange({
+          targetUserId: assignment.user_id, oldRole: 'pending_agreement', newRole: 'user',
+          changedBy: assignment.user_id, reason: `signed agreement ${assignment.version}`, req
+        });
+      }
       await audit.change(req, {
         action: 'agreement.sign', entityType: 'agreement_assignment', entityId: assignmentId,
         changes: { status: { old: assignment.status, new: 'signed' } },
@@ -13087,12 +13209,30 @@ app.post('/api/agreements/assignment/:assignmentId/sign', authenticateToken, [
           confirmations: Object.keys(ticked).filter(k => ticked[k]),
           ...(payrollColumns ? { payroll_fields_saved: Object.keys(payrollColumns) } : {}) }
       });
-      res.json({
+      const response = {
         message: 'Agreement signed successfully',
         version: assignment.version,
         title: assignment.title,
         payroll_details_saved: !!payrollColumns
-      });
+      };
+      if (promoted) {
+        // Their JWT still says pending_agreement: hand back one with the new role.
+        const [updatedUser] = await db.execute(
+          'SELECT id, email, name, role, hourly_rate, github_username, intranet_username FROM users WHERE id = ?',
+          [assignment.user_id]
+        );
+        const u = updatedUser[0];
+        response.access_granted = true;
+        response.token = jwt.sign(
+          { userId: u.id, email: u.email, role: u.role, hourly_rate: u.hourly_rate,
+            github_username: u.github_username, intranet_username: u.intranet_username },
+          process.env.JWT_SECRET,
+          { expiresIn: '7d' }
+        );
+        response.user = { id: u.id, email: u.email, name: u.name, role: u.role,
+          github_username: u.github_username, intranet_username: u.intranet_username };
+      }
+      res.json(response);
     } catch (txError) {
       await conn.rollback();
       throw txError;
@@ -13106,8 +13246,13 @@ app.post('/api/agreements/assignment/:assignmentId/sign', authenticateToken, [
 });
 
 // Admin: assign a custom/employment version to users (no lockout, emails a link)
+// gates_access: true makes this the agreement that lets a member who is still at
+// pending_agreement in, instead of the team agreement (e.g. someone who signed up
+// before their invite could carry an agreement). Members who already have access
+// keep it.
 app.post('/api/admin/agreements/versions/:versionId/assign', authenticateToken, requireAdmin, [
-  body('user_ids').isArray({ min: 1 })
+  body('user_ids').isArray({ min: 1 }),
+  body('gates_access').optional().isBoolean()
 ], async (req, res) => {
   try {
     const errors = validationResult(req);
@@ -13117,10 +13262,11 @@ app.post('/api/admin/agreements/versions/:versionId/assign', authenticateToken, 
     const versionId = parseInt(req.params.versionId);
     if (isNaN(versionId)) return res.status(400).json({ error: 'Invalid version ID' });
 
-    const results = await assignAgreementToUsers(versionId, req.body.user_ids, req.user.userId);
+    const gatesAccess = req.body.gates_access === true || req.body.gates_access === 'true';
+    const results = await assignAgreementToUsers(versionId, req.body.user_ids, req.user.userId, { gatesAccess });
     await audit.change(req, {
       action: 'agreement.assign', entityType: 'agreement_version', entityId: versionId,
-      metadata: { user_ids: req.body.user_ids, results }
+      metadata: { user_ids: req.body.user_ids, gates_access: gatesAccess, results }
     });
     res.json({ results });
   } catch (error) {
@@ -13162,8 +13308,8 @@ app.get('/api/admin/agreements/versions/:versionId/assignments', authenticateTok
     if (isNaN(versionId)) return res.status(400).json({ error: 'Invalid version ID' });
 
     const [rows] = await db.execute(`
-      SELECT uaa.id, uaa.status, uaa.requested_at, uaa.signed_at, uaa.user_agreement_id,
-             u.id as user_id, u.name as user_name, u.email as user_email,
+      SELECT uaa.id, uaa.status, uaa.gates_access, uaa.requested_at, uaa.signed_at, uaa.user_agreement_id,
+             u.id as user_id, u.name as user_name, u.email as user_email, u.role as user_role,
              EXISTS(SELECT 1 FROM user_payroll_details upd WHERE upd.user_id = u.id) as payroll_on_file
       FROM user_agreement_assignments uaa
       JOIN users u ON uaa.user_id = u.id

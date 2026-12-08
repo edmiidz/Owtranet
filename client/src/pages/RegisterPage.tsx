@@ -187,6 +187,12 @@ const RegisterPage: React.FC = () => {
               Invited as: {inviteData.email}
             </p>
           )}
+          {inviteData?.agreement && !isInviteLink && (
+            <p className="mt-3 text-center text-sm text-gray-700 bg-blue-50 rounded-md p-3">
+              You're invited under the <strong>{inviteData.agreement.title}</strong> ({inviteData.agreement.version}).
+              After you verify your email you'll be asked to review and sign it before you can see the rest of the site.
+            </p>
+          )}
         </div>
 
         <form className="mt-8 space-y-6" onSubmit={handleSubmit(onSubmit)}>

@@ -80,9 +80,9 @@ const EmailVerificationPage: React.FC = () => {
           {requiresAgreement ? (
             <div className="space-y-4">
               <div className="bg-blue-50 p-4 rounded-lg">
-                <p className="text-blue-800 font-medium mb-2">Next Step: Sign Team Agreement</p>
+                <p className="text-blue-800 font-medium mb-2">Next Step: Review Your Agreement</p>
                 <p className="text-blue-700 text-sm">
-                  Before accessing the platform, you need to sign our team member agreement.
+                  Before accessing the platform, you'll be asked to review and sign the agreement you were invited under.
                 </p>
               </div>
               

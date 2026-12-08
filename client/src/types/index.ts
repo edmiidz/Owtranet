@@ -426,6 +426,9 @@ export interface AgreementVersion {
 export interface AgreementAssignment {
   id: number;
   status: 'pending' | 'signed' | 'cancelled';
+  // 1 = signing it is what lets a pending_agreement member in (e.g. the
+  // agreement they were invited under); they are never sent to the team agreement.
+  gates_access?: number | boolean;
   requested_at: string;
   signed_at: string | null;
   user_agreement_id: number | null;

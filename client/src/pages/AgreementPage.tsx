@@ -102,6 +102,21 @@ const AgreementPage: React.FC = () => {
           // Legacy team-agreement flow. This page must never collect a signature
           // from someone whose agreements are individually assigned — send them
           // to their pending assignment instead.
+          if (user?.role === 'pending_agreement') {
+            // Waiting to get in: if a specific agreement governs them (the one on
+            // their invite, or one an admin chose for them), that is the one to
+            // sign, not the team agreement.
+            try {
+              const assignments = await agreementsApi.getMyAssignments();
+              const gated = assignments.find((a) => a.status === 'pending' && !!a.gates_access);
+              if (gated) {
+                navigate(`/agreements/${gated.id}`, { replace: true });
+                return;
+              }
+            } catch {
+              // proceed with the team agreement
+            }
+          }
           if (user?.role !== 'pending_agreement') {
             try {
               const assignments = await agreementsApi.getMyAssignments();
@@ -204,6 +219,12 @@ const AgreementPage: React.FC = () => {
           confirmations: checked,
           payroll: requiredFields.length > 0 ? payroll : undefined,
         });
+        if (result.access_granted && result.token && result.user) {
+          // This was the agreement standing between them and the site.
+          login(result.token, result.user);
+          navigate('/dashboard');
+          return;
+        }
         setSuccessMessage(`"${result.title}" signed successfully.` + (result.payroll_details_saved ? ' Your payroll details were saved securely — you can view them (masked) on your profile.' : ''));
         setAssignment(prev => (prev ? { ...prev, status: 'signed', signed_at: new Date().toISOString() } : prev));
       } else {
