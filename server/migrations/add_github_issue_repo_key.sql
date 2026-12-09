@@ -18,7 +18,7 @@ SET @ddl = (
   SELECT IF(
     COUNT(*) > 0,
     'SELECT ''github_issues.is_pull_request already present, skipping'' AS note',
-    'ALTER TABLE github_issues ADD COLUMN is_pull_request tinyint(1) NOT NULL DEFAULT 0 AFTER state'
+    'ALTER TABLE github_issues ADD COLUMN is_pull_request tinyint(1) NOT NULL DEFAULT 0'
   )
   FROM information_schema.COLUMNS
   WHERE TABLE_SCHEMA = DATABASE()
@@ -29,9 +29,10 @@ PREPARE stmt FROM @ddl;
 EXECUTE stmt;
 DEALLOCATE PREPARE stmt;
 
--- 2. Is the old single-column key still there?
+-- 2. Is the old key, unique on issue_number ALONE, still there? (Some older
+--    schemas have a `unique_issue` over two columns; those are left alone.)
 SET @old_key = (
-  SELECT COUNT(*)
+  SELECT IF(COUNT(*) = 1 AND MAX(COLUMN_NAME) = 'issue_number', 1, 0)
   FROM information_schema.STATISTICS
   WHERE TABLE_SCHEMA = DATABASE()
     AND TABLE_NAME = 'github_issues'
