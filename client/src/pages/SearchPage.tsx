@@ -1,11 +1,11 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Search, User, FileText, MessageSquare, Filter, DollarSign, CheckSquare, Receipt, BookOpen, ExternalLink, Bot } from 'lucide-react';
+import { Search, User, FileText, MessageSquare, Filter, DollarSign, CheckSquare, Receipt, BookOpen, ExternalLink, Bot, CircleDot, GitPullRequest } from 'lucide-react';
 import { searchApi } from '../utils/api';
-import type { SearchResults, Post, User as UserType, Investment, Task, LedgerSearchResult, GithubDoc } from '../types';
+import type { SearchResults, Post, User as UserType, Investment, Task, LedgerSearchResult, GithubDoc, GithubIssueSearchResult } from '../types';
 
-type SearchType = 'all' | 'posts' | 'users' | 'agents' | 'comments' | 'investments' | 'tasks' | 'ledger' | 'docs';
-const SEARCH_TYPES: SearchType[] = ['all', 'posts', 'users', 'agents', 'comments', 'investments', 'tasks', 'ledger', 'docs'];
+type SearchType = 'all' | 'posts' | 'users' | 'agents' | 'comments' | 'investments' | 'tasks' | 'ledger' | 'docs' | 'issues';
+const SEARCH_TYPES: SearchType[] = ['all', 'posts', 'users', 'agents', 'comments', 'investments', 'tasks', 'ledger', 'docs', 'issues'];
 
 // Where each indexed doc actually lives, for the provenance line on a result.
 // 'exec' rows only reach a client at all when the viewer is an admin — the
@@ -112,7 +112,8 @@ const SearchPage: React.FC = () => {
     const ledgerCount = results.ledger?.length || 0;
     const docCount = results.docs?.length || 0;
     const agentCount = results.agents?.length || 0;
-    return postCount + userCount + commentCount + investmentCount + taskCount + ledgerCount + docCount + agentCount;
+    const issueCount = results.issues?.length || 0;
+    return postCount + userCount + commentCount + investmentCount + taskCount + ledgerCount + docCount + agentCount + issueCount;
   };
 
   const getFilteredUsers = () => {
@@ -204,7 +205,7 @@ const SearchPage: React.FC = () => {
             type="text"
             value={query}
             onChange={handleQueryChange}
-            placeholder="Search posts, people, comments, tasks, ledger entries, docs..."
+            placeholder="Search posts, people, comments, tasks, ledger entries, docs, issues (#42)..."
             className="block w-full pl-10 pr-3 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-lg"
           />
         </div>
@@ -309,6 +310,17 @@ const SearchPage: React.FC = () => {
           >
             <BookOpen className="h-4 w-4 inline mr-1" />
             Docs ({results.docs?.length || 0})
+          </button>
+          <button
+            onClick={() => handleTypeChange('issues')}
+            className={`px-4 py-2 rounded-lg font-medium transition-colors ${
+              searchType === 'issues'
+                ? 'bg-blue-500 text-white'
+                : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+            }`}
+          >
+            <CircleDot className="h-4 w-4 inline mr-1" />
+            Issues ({results.issues?.length || 0})
           </button>
         </div>
       </div>
@@ -714,6 +726,49 @@ const SearchPage: React.FC = () => {
                     </div>
                   </div>
                 ))}
+              </div>
+            </div>
+          )}
+
+          {/* GitHub issues and pull requests. A number can exist in several
+              repos, so each result shows its repo; it opens on GitHub. */}
+          {results.issues && results.issues.length > 0 && (searchType === 'all' || searchType === 'issues') && (
+            <div className="card p-6">
+              <h2 className="text-xl font-semibold text-gray-900 mb-4 flex items-center">
+                <CircleDot className="h-5 w-5 mr-2" />
+                Issues ({results.issues.length})
+              </h2>
+              <div className="space-y-4">
+                {results.issues.map((issue: GithubIssueSearchResult) => {
+                  const isPr = Boolean(issue.is_pull_request);
+                  const Icon = isPr ? GitPullRequest : CircleDot;
+                  return (
+                    <div key={issue.id} className="border border-gray-200 rounded-lg p-4 hover:bg-gray-50 transition-colors">
+                      <h3 className="font-medium text-gray-900 mb-2 flex items-start">
+                        <Icon className={`h-4 w-4 mr-2 mt-1 flex-shrink-0 ${issue.state === 'open' ? 'text-green-600' : 'text-purple-600'}`} />
+                        <a
+                          href={issue.html_url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="hover:text-blue-600 transition-colors"
+                        >
+                          <span className="text-gray-500 font-normal">{issue.repo_name}#{issue.issue_number}</span>{' '}
+                          {issue.title}
+                          <ExternalLink className="h-3.5 w-3.5 inline ml-1 text-gray-400" />
+                        </a>
+                      </h3>
+                      <div className="flex flex-wrap items-center text-xs text-gray-500 gap-x-4 gap-y-1">
+                        <span className={`px-2 py-0.5 rounded-full font-medium capitalize ${
+                          issue.state === 'open' ? 'bg-green-100 text-green-800' : 'bg-purple-100 text-purple-800'
+                        }`}>
+                          {isPr ? 'PR' : 'Issue'} · {issue.state}
+                        </span>
+                        {issue.assignee_github_username && <span>assigned to {issue.assignee_github_username}</span>}
+                        {issue.updated_at && <span>updated {new Date(issue.updated_at).toLocaleDateString('en-CA')}</span>}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
