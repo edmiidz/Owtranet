@@ -528,15 +528,16 @@ CREATE TABLE `github_issues` (
   `issue_number` int NOT NULL,
   `title` varchar(500) DEFAULT NULL,
   `state` varchar(20) DEFAULT NULL,
+  `is_pull_request` tinyint(1) NOT NULL DEFAULT '0',
   `assignee_github_username` varchar(100) DEFAULT NULL,
   `labels` json DEFAULT NULL,
   `html_url` varchar(500) DEFAULT NULL,
   `created_at` datetime DEFAULT NULL,
   `updated_at` datetime DEFAULT NULL,
   `synced_at` datetime DEFAULT CURRENT_TIMESTAMP,
-  `repo_name` varchar(100) DEFAULT NULL,
+  `repo_name` varchar(100) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `unique_issue` (`issue_number`),
+  UNIQUE KEY `unique_repo_issue` (`repo_name`,`issue_number`),
   KEY `idx_assignee` (`assignee_github_username`),
   KEY `idx_state` (`state`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

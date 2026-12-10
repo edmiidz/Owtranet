@@ -28,6 +28,10 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 - `server/migrations/add_oauth_connector.sql`: creates `oauth_clients`,
   `oauth_authorization_codes` and `oauth_grants` for Connect your AI. Without it the
   Connect your AI page fails and assistants can't connect.
+- `server/migrations/add_github_issue_repo_key.sql`: keys `github_issues` by repo and
+  number and adds `is_pull_request`. It empties the table once (it's a copy of GitHub);
+  the next GitHub sync refills every repo in `GITHUB_SYNC_REPOS` in full. Without it
+  the Issues search tab stays empty; the rest of search keeps working.
 
 `deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
 `/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
@@ -39,6 +43,13 @@ distribution), `AGENT_COMMS_REVIEW_HANDLE` / `AGENT_COMMS_REVIEW_GROUPS` (comms 
 Mobile fixes ship with the next app build.
 
 ### Added
+
+- **Search finds GitHub issues and pull requests.** Search has an **Issues** tab
+  covering the repos in `GITHUB_SYNC_REPOS`. Type a number (`42` or `#42`) to get #42
+  from every synced repo that has one, `web#42` or `owner/web#42` to pick a repo, or
+  words to match titles. Results show the repo, PR or issue, and open or closed, and
+  open on GitHub. Every signed-in member sees these titles, so sync only repos whose
+  issue titles all members may read.
 
 - **Connect your AI: Claude, ChatGPT and Claude Code.** Every community is now a
   remote MCP server at `$BASE_URL/api/mcp`. A member pastes that address into their
@@ -161,6 +172,12 @@ Mobile fixes ship with the next app build.
   the full date, time and time zone.
 
 ### Fixes
+
+- **GitHub sync with more than one repo.** Issues were stored by number alone, so #42
+  of one repo replaced #42 of another on every sync, and a repo's link could end up
+  under the other's title. Issues are now stored per repo. The sync also used to fetch
+  only a repo's latest 100 issues the first time; it now fetches all of them, then only
+  what changed. Repos removed from `GITHUB_SYNC_REPOS` drop out of search and profiles.
 
 - **API tokens no longer see posts their member can't.** `GET /api/v1/forum/posts`,
   `/forum/posts/:id`, `/forum/posts/:id/comments` and `/comments/:id` ignored post

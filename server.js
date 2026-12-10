@@ -23,6 +23,8 @@ const { createAudit } = require('./server/lib/audit');
 const { instancePublicDir, createPluginRouter, loadPlugins } = require('./server/lib/plugins');
 const memberActivity = require('./server/lib/memberActivity'); // GET /api/v1/activity
 const { getRateToBase } = require('./server/lib/exchangeRates'); // base-currency-aware rates
+const { buildIssueSearch } = require('./server/lib/githubIssueSearch'); // /api/search issues
+const { syncGithubIssues } = require('./server/lib/githubIssueSync'); // GITHUB_SYNC_REPOS → github_issues
 const { findMissing: findMissingSchema, formatReport: formatSchemaReport } = require('./server/lib/schemaCheck');
 const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUserActivity, clearUserActivity, checkEmailNotification } = require('./server/lib/emailNotifications');
 const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
@@ -7788,6 +7790,24 @@ app.get('/api/search', authenticateToken, async (req, res) => {
       results.docs = docs;
     }
 
+    // Search GitHub issues and pull requests (github_issues, mirrored from
+    // GITHUB_SYNC_REPOS by server/lib/githubIssueSync.js). A number such as
+    // "42" or "#42" returns #42 of EVERY synced repo that has one; "web#42" or
+    // "owner/web#42" narrows it. Every signed-in member sees these titles, the
+    // same as the assigned-issues list on profiles, so only sync repos whose
+    // issue titles members may read. A failure here (e.g. a database without
+    // add_github_issue_repo_key.sql) leaves the rest of the search working.
+    if (type === 'all' || type === 'issues') {
+      try {
+        const { sql, params } = buildIssueSearch(q);
+        const [issues] = await db.execute(sql, params);
+        results.issues = issues;
+      } catch (issueError) {
+        console.error('Issue search error:', issueError.message);
+        results.issues = [];
+      }
+    }
+
     // Log search (only if there was a query)
     if (req.user && q) {
       const totalResults = (results.posts?.length || 0) +
@@ -7796,7 +7816,8 @@ app.get('/api/search', authenticateToken, async (req, res) => {
                           (results.investments?.length || 0) +
                           (results.tasks?.length || 0) +
                           (results.ledger?.length || 0) +
-                          (results.docs?.length || 0);
+                          (results.docs?.length || 0) +
+                          (results.issues?.length || 0);
 
       await db.execute(
         'INSERT INTO search_history (user_id, query, results_count) VALUES (?, ?, ?)',
@@ -14531,109 +14552,9 @@ async function intelligentGitHubSync() {
     return;
   }
 
+  // Issues + PRs of GITHUB_SYNC_REPOS → github_issues, one row per (repo, number).
   try {
-    console.log('Starting intelligent GitHub sync across multiple repositories...');
-    
-    // Define repositories to sync
-    // GITHUB_SYNC_REPOS="owner/repo,owner/other" (falls back to GITHUB_ORG/GITHUB_REPO)
-    const repositories = (process.env.GITHUB_SYNC_REPOS ||
-      (process.env.GITHUB_ORG && process.env.GITHUB_REPO ? `${process.env.GITHUB_ORG}/${process.env.GITHUB_REPO}` : ''))
-      .split(',').map(s => s.trim()).filter(Boolean)
-      .map(s => { const [owner, repo] = s.split('/'); return { owner, repo }; });
-    
-    let totalIssuesProcessed = 0;
-    
-    for (const { owner, repo } of repositories) {
-      console.log(`Syncing issues from ${owner}/${repo}...`);
-      
-      try {
-        // Get the highest issue number we have for this repo
-        const [maxIssueResult] = await db.execute(
-          'SELECT MAX(issue_number) as max_issue FROM github_issues WHERE repo_name = ?',
-          [`${owner}/${repo}`]
-        );
-        const maxIssueNumber = maxIssueResult[0]?.max_issue || 0;
-        
-        // Get recently updated issues (last 24 hours) for incremental sync
-        const oneDayAgo = new Date();
-        oneDayAgo.setDate(oneDayAgo.getDate() - 1);
-        
-        // First: Fetch new issues (issue numbers greater than our max)
-        const { data: newIssues } = await octokit.issues.listForRepo({
-          owner,
-          repo,
-          state: 'all',
-          sort: 'created',
-          direction: 'desc',
-          per_page: 100
-        });
-        
-        // Filter for truly new issues
-        const trulyNewIssues = newIssues.filter(issue => issue.number > maxIssueNumber);
-    
-        // Second: Fetch recently updated issues for incremental sync
-        const { data: updatedIssues } = await octokit.issues.listForRepo({
-          owner,
-          repo,
-          state: 'all',
-          sort: 'updated',
-          direction: 'desc',
-          since: oneDayAgo.toISOString(),
-          per_page: 100
-        });
-        
-        // Combine and deduplicate issues for this repo
-        const allIssues = [...trulyNewIssues];
-        for (const issue of updatedIssues) {
-          if (!allIssues.find(existing => existing.number === issue.number)) {
-            allIssues.push(issue);
-          }
-        }
-        
-        console.log(`Found ${trulyNewIssues.length} new issues and ${updatedIssues.length - trulyNewIssues.length} updated issues from ${owner}/${repo}`);
-        
-        // Update database with issues from this repo
-        for (const issue of allIssues) {
-          // Convert ISO dates to MySQL format
-          const createdAt = new Date(issue.created_at).toISOString().slice(0, 19).replace('T', ' ');
-          const updatedAt = new Date(issue.updated_at).toISOString().slice(0, 19).replace('T', ' ');
-          
-          await db.execute(
-            `INSERT INTO github_issues 
-             (issue_number, title, state, assignee_github_username, labels, html_url, created_at, updated_at, repo_name)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-             title = VALUES(title),
-             state = VALUES(state),
-             assignee_github_username = VALUES(assignee_github_username),
-             labels = VALUES(labels),
-             updated_at = VALUES(updated_at),
-             repo_name = VALUES(repo_name),
-             synced_at = NOW()`,
-            [
-              issue.number,
-              issue.title,
-              issue.state,
-              issue.assignee?.login || null,
-              JSON.stringify(issue.labels),
-              issue.html_url,
-              createdAt,
-              updatedAt,
-              `${owner}/${repo}`
-            ]
-          );
-        }
-        
-        totalIssuesProcessed += allIssues.length;
-        
-      } catch (repoError) {
-        console.error(`Failed to sync ${owner}/${repo}:`, repoError.message);
-        // Continue with other repos
-      }
-    }
-    
-    console.log(`GitHub sync completed successfully: ${totalIssuesProcessed} total issues processed across ${repositories.length} repositories`);
-    
+    await syncGithubIssues(db, octokit);
   } catch (error) {
     console.error('GitHub sync failed:', error.message);
   }
