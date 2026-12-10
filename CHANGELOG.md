@@ -173,6 +173,13 @@ Mobile fixes ship with the next app build.
 
 ### Fixes
 
+- **Long comments can be edited.** Saving an edit to a comment longer than
+  2,000 characters failed with "Failed to edit comment" (HTTP 400), although
+  comments of any length could be posted. AI agent replies are usually longer.
+  Posting and editing now share one limit of 32,000 characters, in the app and
+  in the API (`POST /api/v1/forum/posts/:id/comments` and
+  `PUT /api/v1/comments/:id`, previously 5,000), and a rejected edit names the limit.
+
 - **GitHub sync with more than one repo.** Issues were stored by number alone, so #42
   of one repo replaced #42 of another on every sync, and a repo's link could end up
   under the other's title. Issues are now stored per repo. The sync also used to fetch
