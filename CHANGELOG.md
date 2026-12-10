@@ -20,8 +20,22 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 - `server/migrations/add_post_revisions.sql`: creates `post_revisions` and stores
   each existing post's current text as its first version. Without it, editing
   posts still works but no history is kept, and the smoke test's history check fails.
+- `server/migrations/add_post_revision_minor.sql`: adds `post_revisions.is_minor`.
+  Needed by the News Stream; without it the dashboard feed fails. (A database that
+  gets `post_revisions` from `add_post_revisions.sql` in this release already has it.)
 - `server/migrations/add_agent_comms_review.sql`: lets `ai_agent_replies` record
   channel reviews. Needed only if you turn on the comms review (below).
+- `server/migrations/add_oauth_connector.sql`: creates `oauth_clients`,
+  `oauth_authorization_codes` and `oauth_grants` for Connect your AI. Without it the
+  Connect your AI page fails and assistants can't connect.
+- `server/migrations/add_github_issue_repo_key.sql`: keys `github_issues` by repo and
+  number and adds `is_pull_request`. It empties the table once (it's a copy of GitHub);
+  the next GitHub sync refills every repo in `GITHUB_SYNC_REPOS` in full. Without it
+  the Issues search tab stays empty; the rest of search keeps working.
+
+`deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
+`/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
+(docs/CONNECT_YOUR_AI.md, "Setting it up").
 
 Optional new settings: `ELEVENLABS_EXTRA_AGENT_IDS` (voice agents to keep in sync with the
 intranet tools), `FIREBASE_ANDROID_APP_ID` / `FIREBASE_TESTER_GROUP` (Android tester
@@ -29,6 +43,35 @@ distribution), `AGENT_COMMS_REVIEW_HANDLE` / `AGENT_COMMS_REVIEW_GROUPS` (comms 
 Mobile fixes ship with the next app build.
 
 ### Added
+
+- **Search finds GitHub issues and pull requests.** Search has an **Issues** tab
+  covering the repos in `GITHUB_SYNC_REPOS`. Type a number (`42` or `#42`) to get #42
+  from every synced repo that has one, `web#42` or `owner/web#42` to pick a repo, or
+  words to match titles. Results show the repo, PR or issue, and open or closed, and
+  open on GitHub. Every signed-in member sees these titles, so sync only repos whose
+  issue titles all members may read.
+
+- **Connect your AI: Claude, ChatGPT and Claude Code.** Every community is now a
+  remote MCP server at `$BASE_URL/api/mcp`. A member pastes that address into their
+  assistant, signs in, and on the consent page chooses whether it may only read or
+  may also post for them. The assistant can search and read posts and comments, the
+  member directory, tasks, their DMs and the channels they can read, and with
+  permission create posts, comments and tasks, update tasks, and send messages.
+  It sees only what the member sees: every tool goes through the public API with the
+  member's own token. OAuth 2.1 with dynamic registration and PKCE; only Claude's,
+  ChatGPT's and loopback (Claude Code) callbacks can register. Members see and
+  disconnect their assistants, and make their API token, on the new **Connect your
+  AI** page (`/connect-your-ai`, in the menu). Connections are in the audit trail.
+  See docs/CONNECT_YOUR_AI.md.
+
+- **Default articles.** Forum posts every community gets, kept as Markdown in
+  `content/articles/` and installed at startup with the instance's own name and
+  addresses filled in, on fresh installs and upgrades alike. Admins' edits and
+  deletions are respected; untouched copies get the latest text. The first one is
+  **"Connect your AI assistant and apps"** (`/forum/post/connect-your-ai`): how members
+  connect Claude, ChatGPT and Claude Code, and how to use the API with their token.
+  Instances can add their own in `$INSTANCE_DIR/articles/`; `DEFAULT_ARTICLES=off`
+  turns this off.
 
 - **Instance agents and personas without editing core.** An instance can define
   its own AI agents in `$INSTANCE_DIR/agents.js`: new agents, replacements for
@@ -95,6 +138,14 @@ Mobile fixes ship with the next app build.
 
 ### Changes
 
+- **API documentation rewritten** as docs/API.md (was docs/WEBHOOK_API.md, which
+  now points to it): a quick start, the three kinds of token, what a token can see,
+  errors and paging, and the ledger and image endpoints. `GET /api/v1/auth/verify`
+  now also returns `kind` (`personal`, `integration`, `ai_connector`), `can_write`
+  and the `user` the token acts as.
+- The Profile page's API token section moved to Connect your AI, which shows when
+  the token was made and last used, and shows a new token once, to copy.
+
 - **Work reports are documented as a public API.** Owtranet doesn't track
   anyone's work by itself; an instance that wants sweat-equity reports submits
   them with `POST /api/v1/deliverables`. docs/WEBHOOK_API.md "Work reports"
@@ -110,6 +161,11 @@ Mobile fixes ship with the next app build.
   mobile home screen uses the same order (pinned posts still first), and the
   forum (web and app) has a new *Recently Active* sort.
 
+- **Minor edits.** Tick *Minor edit* in the post editor (or send `minor: true` to
+  `PUT /api/v1/forum/posts/:id`) for a typo fix or for adding links between posts:
+  the edit is kept in the version history, labelled "minor edit", but doesn't
+  move the post up the News Stream.
+
 - **Direct messages show the time of day** (#36). Instead of "3h ago" or a
   bare date, messages and the conversation list show `2:16 PM` for today,
   `Yesterday 3:40 PM`, or `2026-09-28 3:40 PM` for older messages. Hover for
@@ -123,6 +179,24 @@ Mobile fixes ship with the next app build.
   Posting and editing now share one limit of 32,000 characters, in the app and
   in the API (`POST /api/v1/forum/posts/:id/comments` and
   `PUT /api/v1/comments/:id`, previously 5,000), and a rejected edit names the limit.
+
+- **GitHub sync with more than one repo.** Issues were stored by number alone, so #42
+  of one repo replaced #42 of another on every sync, and a repo's link could end up
+  under the other's title. Issues are now stored per repo. The sync also used to fetch
+  only a repo's latest 100 issues the first time; it now fetches all of them, then only
+  what changed. Repos removed from `GITHUB_SYNC_REPOS` drop out of search and profiles.
+
+- **API tokens no longer see posts their member can't.** `GET /api/v1/forum/posts`,
+  `/forum/posts/:id`, `/forum/posts/:id/comments` and `/comments/:id` ignored post
+  visibility, so any token could read other members' private drafts and restricted
+  posts. They now follow the web app's rule (visibility plus co-editors) and answer
+  404 otherwise. Commenting, from the web or the API, also needs the post to be
+  visible. An integration token without an acting user sees what the System account
+  sees: posts for all members.
+- **A deactivated or pending member's API tokens stop working.** Tokens used to keep
+  their access after the member was deactivated. Now they get `403`, and a member who
+  still has to sign the team agreement gets `403` with `requiresAgreement` until they
+  do. Integration tokens owned by the System account are unaffected.
 
 - **Only active members can be picked as post editors.** The *Editors* list on
   a post's edit page offered every member, including people who had not been

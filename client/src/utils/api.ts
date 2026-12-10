@@ -839,3 +839,56 @@ export const badgesApi = {
     return response.data;
   },
 };
+
+// Connect to your AI (OAuth connector for Claude / ChatGPT / Claude Code) and
+// the personal API token. Server: server/routes/oauth.js, /api/user/*-token.
+export interface AiConnection {
+  id: number;
+  assistant: string;
+  client_name: string | null;
+  scope: string;
+  can_write: boolean;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface OAuthRequestDetails {
+  assistant: string;
+  redirect_host: string;
+  is_loopback: boolean;
+  user: { name: string | null; email: string };
+}
+
+export interface PersonalApiToken {
+  token: string | null;
+  name?: string;
+  created_at?: string;
+  last_used_at?: string | null;
+  expires_at?: string | null;
+}
+
+export const aiConnectApi = {
+  getConnections: async (): Promise<{ connector_url: string; connections: AiConnection[] }> => {
+    const response = await api.get('/oauth/connections');
+    return response.data;
+  },
+  disconnect: async (id: number): Promise<void> => {
+    await api.delete(`/oauth/connections/${id}`);
+  },
+  getAuthorizeDetails: async (params: Record<string, string>): Promise<OAuthRequestDetails & { redirect_to?: string }> => {
+    const response = await api.get('/oauth/authorize/details', { params });
+    return response.data;
+  },
+  authorize: async (body: Record<string, unknown>): Promise<{ redirect_to: string }> => {
+    const response = await api.post('/oauth/authorize', body);
+    return response.data;
+  },
+  getApiToken: async (): Promise<PersonalApiToken> => {
+    const response = await api.get('/user/api-token');
+    return response.data;
+  },
+  generateApiToken: async (): Promise<{ token: string; name: string; expires_at: string }> => {
+    const response = await api.post('/user/generate-token');
+    return response.data;
+  },
+};

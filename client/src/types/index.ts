@@ -95,6 +95,7 @@ export interface PostRevision {
   visibility: string | null;
   edited_via: string | null;
   change_note: string | null;
+  is_minor?: boolean;
   created_at: string;
   content_length?: number;
   editor: PostRevisionEditor | null;
@@ -386,7 +387,23 @@ export interface SearchResults {
   tasks?: Task[];
   ledger?: LedgerSearchResult[];
   docs?: GithubDoc[];
+  issues?: GithubIssueSearchResult[];
   agents?: AiAgentSearchResult[];
+}
+
+// A synced GitHub issue or pull request (github_issues). The same number can
+// appear once per repo, so (repo_name, issue_number) identifies one.
+export interface GithubIssueSearchResult {
+  id: number;
+  repo_name: string;
+  issue_number: number;
+  title: string;
+  state: 'open' | 'closed' | string;
+  is_pull_request: number | boolean;
+  assignee_github_username?: string | null;
+  html_url: string;
+  created_at?: string | null;
+  updated_at?: string | null;
 }
 
 export interface Quicklink {

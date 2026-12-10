@@ -44,6 +44,9 @@ ENDPOINTS=(
   "/api/quicklinks"
   "/api/config/branding"
   "/api/users/id:__ADMIN_ID__"   # profile page; 500s if a users-table migration is missing
+  "/api/oauth/connections"       # Connect your AI page; 500s without add_oauth_connector.sql
+  "/api/user/api-token"          # Connect your AI page: the member's API token
+  "/.well-known/oauth-protected-resource/api/mcp"   # AI assistants discover sign-in here
 )
 # Deliberately NOT listed: /api/agreements/status (404 is a legitimate state when
 # no agreement version is active). Only put endpoints here that must be 200 on

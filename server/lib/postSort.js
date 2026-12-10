@@ -6,11 +6,14 @@
 // not posts.updated_at: until the view counter stopped touching it,
 // updated_at was bumped by every page view (ON UPDATE CURRENT_TIMESTAMP), so
 // on existing instances it means "last viewed" more often than "last edited".
-// Baseline revisions are skipped for the same reason (they copy updated_at).
-// A tag-only save records no revision and so doesn't count as activity.
+// Baseline revisions are skipped for the same reason (they copy updated_at),
+// and so are minor edits (post_revisions.is_minor: a typo fix, or a job adding
+// prev/next links to a series). A tag-only save records no revision and so
+// doesn't count as activity either.
 
 const LAST_EDIT_SQL = `(SELECT MAX(pr.created_at) FROM post_revisions pr
-     WHERE pr.post_id = p.id AND (pr.edited_via IS NULL OR pr.edited_via != 'baseline'))`;
+     WHERE pr.post_id = p.id AND pr.is_minor = 0
+       AND (pr.edited_via IS NULL OR pr.edited_via != 'baseline'))`;
 const LAST_COMMENT_SQL = `(SELECT MAX(ca.created_at) FROM comments ca WHERE ca.post_id = p.id)`;
 
 // Extra SELECT columns for the activity sort. GREATEST() is NULL if any

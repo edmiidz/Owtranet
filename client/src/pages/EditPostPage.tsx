@@ -26,6 +26,7 @@ const EditPostPage: React.FC = () => {
   const [newTag, setNewTag] = useState('');
   // Optional "why" for this edit, saved with the revision in the post's history
   const [changeNote, setChangeNote] = useState('');
+  const [minorEdit, setMinorEdit] = useState(false);
   const [attachment, setAttachment] = useState<{
     filename: string;
     originalName: string;
@@ -414,6 +415,7 @@ const EditPostPage: React.FC = () => {
           visible_to_users: visibility === 'specific_members' ? selectedUsers : [],
           ...(isOwner ? { editor_users: editorUsers } : {}),
           ...(changeNote.trim() ? { change_note: changeNote.trim() } : {}),
+          ...(minorEdit ? { minor: true } : {}),
           ...(attachment && !removeCurrentAttachment ? {
             attachment_filename: attachment.filename,
             attachment_original_name: attachment.originalName,
@@ -895,6 +897,15 @@ const EditPostPage: React.FC = () => {
               className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
               placeholder="What did you change, and why? Shown in the post's version history."
             />
+            <label className="mt-2 flex items-center gap-2 text-sm text-gray-700">
+              <input
+                type="checkbox"
+                checked={minorEdit}
+                onChange={(e) => setMinorEdit(e.target.checked)}
+                className="h-4 w-4 rounded border-gray-300"
+              />
+              Minor edit <span className="text-gray-400">(a typo or a link: don't move this post up the News Stream)</span>
+            </label>
           </div>
 
           {/* Actions */}

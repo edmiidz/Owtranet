@@ -1034,78 +1034,14 @@ const ProfilePage: React.FC = () => {
         </div>
       )}
 
-      {/* API Token Management - Only show for own profile */}
+      {/* API token and AI assistants moved to their own page */}
       {isOwnProfile && (
         <div className="card p-6 mb-8">
-          <h2 className="text-xl font-semibold text-gray-900 mb-4">API Token</h2>
-          <div className="bg-blue-50 border border-blue-200 rounded-lg p-4">
-            <p className="text-sm text-blue-800 mb-4">
-              Generate a personal API token to create posts and access the API as yourself. 
-              This token will be associated with your account and posts created via API will show as authored by you.
-            </p>
-
-            {/* Error/Success Messages */}
-            {error && (
-              <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg mb-4">
-                {error}
-              </div>
-            )}
-
-            {success && (
-              <div className="bg-green-50 border border-green-200 text-green-700 px-4 py-3 rounded-lg mb-4">
-                {success}
-              </div>
-            )}
-            
-            <div className="space-y-3">
-              <button 
-                onClick={async (e) => {
-                  e.preventDefault();
-                  console.log('Generate API Token button clicked');
-                  
-                  try {
-                    setError('');
-                    setSuccess('');
-                    
-                    console.log('Making API request to /api/user/generate-token');
-                    const response = await fetch('/api/user/generate-token', {
-                      method: 'POST',
-                      headers: {
-                        'Authorization': `Bearer ${localStorage.getItem('owtranet-token')}`,
-                        'Content-Type': 'application/json'
-                      }
-                    });
-                    
-                    console.log('API response status:', response.status);
-                    
-                    if (response.ok) {
-                      const data = await response.json();
-                      console.log('Token generated successfully:', data);
-                      setSuccess(`API Token generated: ${data.token}`);
-                    } else if (response.status === 401 || response.status === 403) {
-                      setError('Authentication expired. Please refresh the page and try again.');
-                    } else {
-                      const errorData = await response.json();
-                      console.error('API error:', errorData);
-                      setError(errorData.error || 'Failed to generate token');
-                    }
-                  } catch (err: any) {
-                    console.error('Token generation error:', err);
-                    setError('Failed to generate token: ' + err.message);
-                  }
-                }}
-                className="btn btn-primary btn-sm"
-              >
-                Generate New API Token
-              </button>
-              
-              <p className="text-xs text-gray-600">
-                <strong>Security:</strong> Store this token securely. It provides full access to your account via API.
-                <br />
-                <strong>Usage:</strong> Include in API requests as: <code>Authorization: Bearer YOUR_TOKEN</code>
-              </p>
-            </div>
-          </div>
+          <h2 className="text-xl font-semibold text-gray-900 mb-2">API token and AI assistants</h2>
+          <p className="text-sm text-gray-600">
+            Make an API token, or connect Claude or ChatGPT, on{' '}
+            <Link to="/connect-your-ai" className="text-primary-600 hover:underline">Connect your AI</Link>.
+          </p>
         </div>
       )}
 

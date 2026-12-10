@@ -23,10 +23,14 @@ const { createAudit } = require('./server/lib/audit');
 const { instancePublicDir, createPluginRouter, loadPlugins } = require('./server/lib/plugins');
 const memberActivity = require('./server/lib/memberActivity'); // GET /api/v1/activity
 const { getRateToBase } = require('./server/lib/exchangeRates'); // base-currency-aware rates
+const { buildIssueSearch } = require('./server/lib/githubIssueSearch'); // /api/search issues
+const { syncGithubIssues } = require('./server/lib/githubIssueSync'); // GITHUB_SYNC_REPOS → github_issues
 const { findMissing: findMissingSchema, formatReport: formatSchemaReport } = require('./server/lib/schemaCheck');
 const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUserActivity, clearUserActivity, checkEmailNotification } = require('./server/lib/emailNotifications');
 const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
-const { canUserViewPost } = require('./server/lib/postVisibility');
+const { canUserViewPost, visiblePostsWhere } = require('./server/lib/postVisibility');
+const oauthConnector = require('./server/lib/oauthConnector'); // Connect to your AI (OAuth + /api/mcp)
+const defaultArticles = require('./server/lib/defaultArticles'); // content/articles/*.md in every instance
 const postRevisions = require('./server/lib/postRevisions'); // post version history
 const { postSort, activityKind } = require('./server/lib/postSort'); // forum / News Stream sort orders
 require('dotenv').config();
@@ -162,6 +166,11 @@ app.use(express.urlencoded({ extended: true, limit: '50mb' }));
 // auth middleware. `db` is resolved lazily because the pool is created later.
 const audit = createAudit({ getDb: () => db });
 app.use(audit.middleware());
+
+// Connect to your AI: OAuth grants for Claude / ChatGPT / Claude Code. The
+// routes are mounted near the end (server/routes/oauth.js, mcp.js); the store
+// is created here because authenticateApiToken accepts its access tokens.
+const oauthStore = oauthConnector.createOAuthStore({ getDb: () => db, audit });
 
 // Universal links (iOS) / app links (Android) for the mobile app, so a tapped
 // https://<this host>/forum/post/x opens the native screen. Served from here
@@ -467,6 +476,39 @@ async function authenticateApiToken(req, res, next) {
   }
 
   try {
+    // An access token from Connect to your AI (OAuth). It acts as the member
+    // who connected the assistant, with no admin token powers, and may only
+    // write when the member allowed it on the consent page.
+    if (token.startsWith(oauthConnector.ACCESS_PREFIX)) {
+      const grant = await oauthStore.authenticateAccessToken(token, String(req.ip || '').slice(0, 45) || null);
+      if (!grant) {
+        return res.status(401).json({ error: 'Invalid or expired access token' });
+      }
+      if (req.headers['x-acting-user-id'] || (req.query && req.query.acting_user_id) || (req.body && req.body.acting_user_id)) {
+        return res.status(403).json({ error: 'This API token cannot act on behalf of another user' });
+      }
+      const canWrite = oauthConnector.hasScope(grant.scope, oauthConnector.SCOPE_WRITE);
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !canWrite) {
+        return res.status(403).json({
+          error: 'This AI assistant connection is read-only. Reconnect it and allow it to post and send messages.'
+        });
+      }
+      req.apiToken = {
+        id: null,
+        name: `${grant.assistant} (AI connector)`,
+        kind: 'ai_connector',
+        permissions: { scope: grant.scope },
+        oauthGrantId: grant.grantId,
+        canWrite,
+        last_used_at: null
+      };
+      req.isApiRequest = true;
+      req.user = userContextFromRow(grant.user);
+      req.tokenOwner = req.user;
+      req.actingUser = false;
+      return next();
+    }
+
     // Check if token exists and is active
     const [tokens] = await db.execute(
       'SELECT * FROM api_tokens WHERE token = ? AND is_active = TRUE AND (expires_at IS NULL OR expires_at > NOW())',
@@ -485,17 +527,25 @@ async function authenticateApiToken(req, res, next) {
       [apiToken.id]
     );
 
+    // The token acts as its owner, so it only works while the owner could sign
+    // in: a deactivated or pending member's tokens stop working with them.
+    // Integration tokens owned by user 1, the System account, are the exception.
+    const [owners] = await db.execute('SELECT * FROM users WHERE id = ?', [apiToken.created_by]);
+    const owner = owners[0];
+    const isSystemOwner = owner && owner.id === 1 && owner.role === 'system';
+    if (!owner || (!isSystemOwner && !oauthConnector.isActiveRole(owner.role))) {
+      if (owner && owner.role === 'pending_agreement') {
+        return res.status(403).json({ error: 'Sign the team agreement in the web app before using the API', requiresAgreement: true });
+      }
+      return res.status(403).json({ error: 'Invalid or expired API token' });
+    }
+
     // Set token info for use in the endpoint
     req.apiToken = apiToken;
+    req.apiToken.kind = apiToken.name && apiToken.name.endsWith(' - Personal API Token') ? 'personal' : 'integration';
+    req.apiToken.canWrite = true;
     req.isApiRequest = true;
-    
-    // If this is a user token (has created_by), set user context
-    if (apiToken.created_by) {
-      const [users] = await db.execute('SELECT * FROM users WHERE id = ?', [apiToken.created_by]);
-      if (users.length > 0) {
-        req.user = userContextFromRow(users[0]);
-      }
-    }
+    req.user = userContextFromRow(owner);
 
     // Acting user: an integration token (permissions.acting_user === true, e.g. an
     // ElevenLabs voice agent) may act on behalf of the signed-in caller so posts,
@@ -4134,7 +4184,8 @@ app.put('/api/posts/:id', authenticateToken, [
       attachment_mime_type,
       attachment_size,
       remove_attachment,
-      change_note
+      change_note,
+      minor
     } = req.body;
 
     // Check if post exists and user has permission to edit
@@ -4221,7 +4272,7 @@ app.put('/api/posts/:id', authenticateToken, [
     await postRevisions.ensureBaseline(db, post);
     await db.execute(updateQuery, updateParams);
     await postRevisions.recordRevision(db, parseInt(id), {
-      editedBy: req.user.userId, via: 'web', note: change_note
+      editedBy: req.user.userId, via: 'web', note: change_note, minor
     });
 
     const [oldTagRows] = await db.execute(
@@ -4896,9 +4947,35 @@ const COMMENT_MAX_LENGTH = 32000;
 // Throws ApiError for caller mistakes. Tagged AI agents are brought into the
 // thread unless opts.fromAgent — an agent's own reply never
 // summons another agent.
+// Who may read a post: the visibility rule (server/lib/postVisibility.js) plus
+// co-editors, the same as the web app's post page. Used by the token API, so an
+// API token or AI connector never sees more than its member does on the web.
+async function canViewPostAsMember(post, userId) {
+  if (await canUserViewPost(db, post, userId)) return true;
+  const [editor] = await db.execute(
+    'SELECT 1 FROM post_editors WHERE post_id = ? AND user_id = ? LIMIT 1',
+    [post.id, userId]
+  );
+  return editor.length > 0;
+}
+
+// SQL form of canViewPostAsMember for list queries.
+function visiblePostsForMember(alias, userId) {
+  const v = visiblePostsWhere(alias, userId);
+  return {
+    sql: `(${v.sql} OR ${alias}.id IN (SELECT pe.post_id FROM post_editors pe WHERE pe.user_id = ?))`,
+    params: [...v.params, userId]
+  };
+}
+
 async function createComment(postId, user, content, parentId = null, opts = {}) {
-  const [posts] = await db.execute('SELECT user_id, title, slug FROM posts WHERE id = ?', [postId]);
+  const [posts] = await db.execute('SELECT id, user_id, title, slug, visibility FROM posts WHERE id = ?', [postId]);
   if (posts.length === 0) throw new ApiError(404, 'Post not found');
+  // Members (and their tokens) can only comment on posts they can read. Agent
+  // replies are exempt: they answer where they were mentioned.
+  if (!opts.fromAgent && !(await canViewPostAsMember(posts[0], user.userId))) {
+    throw new ApiError(404, 'Post not found');
+  }
 
   // A reply must point at a comment on this same post.
   let parent = null;
@@ -7720,6 +7797,24 @@ app.get('/api/search', authenticateToken, async (req, res) => {
       results.docs = docs;
     }
 
+    // Search GitHub issues and pull requests (github_issues, mirrored from
+    // GITHUB_SYNC_REPOS by server/lib/githubIssueSync.js). A number such as
+    // "42" or "#42" returns #42 of EVERY synced repo that has one; "web#42" or
+    // "owner/web#42" narrows it. Every signed-in member sees these titles, the
+    // same as the assigned-issues list on profiles, so only sync repos whose
+    // issue titles members may read. A failure here (e.g. a database without
+    // add_github_issue_repo_key.sql) leaves the rest of the search working.
+    if (type === 'all' || type === 'issues') {
+      try {
+        const { sql, params } = buildIssueSearch(q);
+        const [issues] = await db.execute(sql, params);
+        results.issues = issues;
+      } catch (issueError) {
+        console.error('Issue search error:', issueError.message);
+        results.issues = [];
+      }
+    }
+
     // Log search (only if there was a query)
     if (req.user && q) {
       const totalResults = (results.posts?.length || 0) +
@@ -7728,7 +7823,8 @@ app.get('/api/search', authenticateToken, async (req, res) => {
                           (results.investments?.length || 0) +
                           (results.tasks?.length || 0) +
                           (results.ledger?.length || 0) +
-                          (results.docs?.length || 0);
+                          (results.docs?.length || 0) +
+                          (results.issues?.length || 0);
 
       await db.execute(
         'INSERT INTO search_history (user_id, query, results_count) VALUES (?, ?, ?)',
@@ -8650,8 +8746,9 @@ app.post('/api/v1/forum/posts', authenticateApiToken, [
     const postId = result.insertId;
     await postRevisions.recordRevision(db, postId, { editedBy: userId, via: `api:${req.apiToken.name}` });
     
-    // Add system tag and provided tags
-    const allTags = ['system-generated', ...tags];
+    // Add system tag and provided tags. A member writing through their AI
+    // assistant is still the author, so their post isn't tagged system-generated.
+    const allTags = [...new Set(req.apiToken.kind === 'ai_connector' ? tags : ['system-generated', ...tags])];
     
     for (const tagName of allTags) {
       const tagSlug = generateSlug(tagName);
@@ -9058,6 +9155,10 @@ app.get('/api/v1/forum/posts', authenticateApiToken, async (req, res) => {
       joinClause += ' JOIN post_tags pt ON p.id = pt.post_id JOIN tags t ON pt.tag_id = t.id AND t.slug = ?';
       filterParams.push(tagSlug);
     }
+    // Only posts the caller can read (private drafts and restricted posts stay hidden).
+    const visible = visiblePostsForMember('p', req.user.userId);
+    whereClause += ` AND ${visible.sql}`;
+    filterParams.push(...visible.params);
     if (q) {
       whereClause += ' AND (p.title LIKE ? OR p.content LIKE ?)';
       filterParams.push(`%${q}%`, `%${q}%`);
@@ -9138,8 +9239,8 @@ app.get('/api/v1/forum/posts/:id', authenticateApiToken, async (req, res) => {
       GROUP BY p.id
     `, [lookupValue]);
 
-    if (posts.length === 0) {
-      return res.status(404).json({ error: 'Post not found' });
+    if (posts.length === 0 || !(await canViewPostAsMember(posts[0], req.user.userId))) {
+      return res.status(404).json({ error: 'Post not found' }); // hide that it exists
     }
 
     const post = posts[0];
@@ -9231,7 +9332,8 @@ app.put('/api/v1/forum/posts/:id', authenticateApiToken, [
       tags, 
       visibility,
       priority = 'normal',
-      change_note
+      change_note,
+      minor
     } = req.body;
 
     // Build update query dynamically
@@ -9267,7 +9369,8 @@ app.put('/api/v1/forum/posts/:id', authenticateApiToken, [
       await postRevisions.recordRevision(db, postId, {
         editedBy: req.user ? req.user.userId : null,
         via: `api:${req.apiToken.name}`,
-        note: change_note
+        note: change_note,
+        minor
       });
     }
 
@@ -9393,7 +9496,13 @@ app.get('/api/v1/auth/verify', authenticateApiToken, async (req, res) => {
   res.json({
     valid: true,
     token_name: req.apiToken.name,
+    // personal (Profile → API token), integration (provisioned for an automation)
+    // or ai_connector (an OAuth access token from Connect to your AI)
+    kind: req.apiToken.kind,
+    can_write: !!req.apiToken.canWrite,
     permissions: req.apiToken.permissions,
+    user: req.user ? { id: req.user.userId, name: req.user.name, role: req.user.role } : null,
+    acting_user: !!req.actingUser,
     last_used: req.apiToken.last_used_at
   });
 });
@@ -9471,7 +9580,7 @@ app.get('/api/v1/members/:id', authenticateApiToken, async (req, res) => {
 });
 
 // ===================== WEBHOOK API v1 — TASKS + DIRECT MESSAGES =====================
-// Phase Two of the token-authenticated agent API (docs/WEBHOOK_API.md). Kept small
+// Phase Two of the token-authenticated agent API (docs/API.md). Kept small
 // and paginated for voice agents; attributed to the acting user when the token
 // carries one (see authenticateApiToken).
 
@@ -10434,6 +10543,7 @@ app.get('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
     const [comments] = await db.execute(`
       SELECT c.*, u.name, u.intranet_username, u.github_username,
              p.title as post_title, p.slug as post_slug,
+             p.user_id as post_user_id, p.visibility as post_visibility,
              COALESCE(SUM(CASE WHEN l.value = 1 THEN 1 ELSE 0 END), 0) as upvotes,
              COALESCE(SUM(CASE WHEN l.value = -1 THEN 1 ELSE 0 END), 0) as downvotes
       FROM comments c 
@@ -10444,11 +10554,11 @@ app.get('/api/v1/comments/:id', authenticateApiToken, async (req, res) => {
       GROUP BY c.id
     `, [commentId]);
 
-    if (comments.length === 0) {
+    const comment = comments[0];
+    const commentPost = comment && { id: comment.post_id, user_id: comment.post_user_id, visibility: comment.post_visibility };
+    if (!comment || !(await canViewPostAsMember(commentPost, req.user.userId))) {
       return res.status(404).json({ error: 'Comment not found' });
     }
-
-    const comment = comments[0];
 
     res.json({
       success: true,
@@ -10635,9 +10745,9 @@ app.get('/api/v1/forum/posts/:postId/comments', authenticateApiToken, async (req
       return res.status(400).json({ error: 'Invalid post ID' });
     }
 
-    // Verify post exists
-    const [posts] = await db.execute('SELECT id, title FROM posts WHERE id = ?', [postId]);
-    if (posts.length === 0) {
+    // Verify the post exists and the caller can read it
+    const [posts] = await db.execute('SELECT id, title, user_id, visibility FROM posts WHERE id = ?', [postId]);
+    if (posts.length === 0 || !(await canViewPostAsMember(posts[0], req.user.userId))) {
       return res.status(404).json({ error: 'Post not found' });
     }
 
@@ -14389,6 +14499,22 @@ const dbProxy = { execute: (...a) => db.execute(...a), query: (...a) => db.query
 app.use('/api/mobile', require('./server/routes/mobile')({ db: dbProxy, authenticateToken, baseCurrency: BASE_CURRENCY }));
 app.use('/api/radio', require('./server/routes/radio')({ db: dbProxy, authenticateToken, requireAdmin }));
 
+// ===================== CONNECT TO YOUR AI =====================
+// OAuth discovery + /api/oauth/* + the MCP endpoint at /api/mcp, so Claude,
+// ChatGPT and Claude Code can use the community as the member who connected
+// them (docs/CONNECT_YOUR_AI.md). The MCP tools call /api/v1 over loopback with
+// the member's own token, so the public API decides what they may see and do.
+{
+  const createOAuthRoutes = require('./server/routes/oauth');
+  app.use(createOAuthRoutes.wellKnownRouter({ siteName: COMPANY_NAME }));
+  app.use('/api/oauth', createOAuthRoutes({ store: oauthStore, getDb: () => db, authenticateToken }));
+  app.use('/api/mcp', require('./server/routes/mcp')({
+    apiBase: () => `http://127.0.0.1:${PORT}`,
+    siteName: COMPANY_NAME,
+    version: require('./package.json').version
+  }));
+}
+
 // ===================== INSTANCE PLUGINS =====================
 // Routes from $INSTANCE_DIR/plugins/*.js (docs/PLUGINS.md). The router is mounted
 // here, ahead of the SPA catch-all; plugins fill it in startServer() once the
@@ -14434,109 +14560,9 @@ async function intelligentGitHubSync() {
     return;
   }
 
+  // Issues + PRs of GITHUB_SYNC_REPOS → github_issues, one row per (repo, number).
   try {
-    console.log('Starting intelligent GitHub sync across multiple repositories...');
-    
-    // Define repositories to sync
-    // GITHUB_SYNC_REPOS="owner/repo,owner/other" (falls back to GITHUB_ORG/GITHUB_REPO)
-    const repositories = (process.env.GITHUB_SYNC_REPOS ||
-      (process.env.GITHUB_ORG && process.env.GITHUB_REPO ? `${process.env.GITHUB_ORG}/${process.env.GITHUB_REPO}` : ''))
-      .split(',').map(s => s.trim()).filter(Boolean)
-      .map(s => { const [owner, repo] = s.split('/'); return { owner, repo }; });
-    
-    let totalIssuesProcessed = 0;
-    
-    for (const { owner, repo } of repositories) {
-      console.log(`Syncing issues from ${owner}/${repo}...`);
-      
-      try {
-        // Get the highest issue number we have for this repo
-        const [maxIssueResult] = await db.execute(
-          'SELECT MAX(issue_number) as max_issue FROM github_issues WHERE repo_name = ?',
-          [`${owner}/${repo}`]
-        );
-        const maxIssueNumber = maxIssueResult[0]?.max_issue || 0;
-        
-        // Get recently updated issues (last 24 hours) for incremental sync
-        const oneDayAgo = new Date();
-        oneDayAgo.setDate(oneDayAgo.getDate() - 1);
-        
-        // First: Fetch new issues (issue numbers greater than our max)
-        const { data: newIssues } = await octokit.issues.listForRepo({
-          owner,
-          repo,
-          state: 'all',
-          sort: 'created',
-          direction: 'desc',
-          per_page: 100
-        });
-        
-        // Filter for truly new issues
-        const trulyNewIssues = newIssues.filter(issue => issue.number > maxIssueNumber);
-    
-        // Second: Fetch recently updated issues for incremental sync
-        const { data: updatedIssues } = await octokit.issues.listForRepo({
-          owner,
-          repo,
-          state: 'all',
-          sort: 'updated',
-          direction: 'desc',
-          since: oneDayAgo.toISOString(),
-          per_page: 100
-        });
-        
-        // Combine and deduplicate issues for this repo
-        const allIssues = [...trulyNewIssues];
-        for (const issue of updatedIssues) {
-          if (!allIssues.find(existing => existing.number === issue.number)) {
-            allIssues.push(issue);
-          }
-        }
-        
-        console.log(`Found ${trulyNewIssues.length} new issues and ${updatedIssues.length - trulyNewIssues.length} updated issues from ${owner}/${repo}`);
-        
-        // Update database with issues from this repo
-        for (const issue of allIssues) {
-          // Convert ISO dates to MySQL format
-          const createdAt = new Date(issue.created_at).toISOString().slice(0, 19).replace('T', ' ');
-          const updatedAt = new Date(issue.updated_at).toISOString().slice(0, 19).replace('T', ' ');
-          
-          await db.execute(
-            `INSERT INTO github_issues 
-             (issue_number, title, state, assignee_github_username, labels, html_url, created_at, updated_at, repo_name)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-             ON DUPLICATE KEY UPDATE
-             title = VALUES(title),
-             state = VALUES(state),
-             assignee_github_username = VALUES(assignee_github_username),
-             labels = VALUES(labels),
-             updated_at = VALUES(updated_at),
-             repo_name = VALUES(repo_name),
-             synced_at = NOW()`,
-            [
-              issue.number,
-              issue.title,
-              issue.state,
-              issue.assignee?.login || null,
-              JSON.stringify(issue.labels),
-              issue.html_url,
-              createdAt,
-              updatedAt,
-              `${owner}/${repo}`
-            ]
-          );
-        }
-        
-        totalIssuesProcessed += allIssues.length;
-        
-      } catch (repoError) {
-        console.error(`Failed to sync ${owner}/${repo}:`, repoError.message);
-        // Continue with other repos
-      }
-    }
-    
-    console.log(`GitHub sync completed successfully: ${totalIssuesProcessed} total issues processed across ${repositories.length} repositories`);
-    
+    await syncGithubIssues(db, octokit);
   } catch (error) {
     console.error('GitHub sync failed:', error.message);
   }
@@ -14583,6 +14609,23 @@ async function startServer() {
     helpers: { markdownToHtml }
   });
   
+  // Default articles (content/articles/*.md): install new ones, refresh ones
+  // admins haven't edited. Never blocks startup.
+  defaultArticles.installDefaultArticles({
+    db,
+    markdownToHtml,
+    slugify: generateSlug,
+    postRevisions,
+    vars: {
+      BASE_URL,
+      MCP_URL: oauthConnector.mcpResourceUrl(),
+      COMPANY_NAME,
+      COMPANY_SHORT_NAME,
+      SITE_NAME,
+      CONNECTOR_NAME: COMPANY_SHORT_NAME.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'community'
+    }
+  });
+
   // Start GitHub sync scheduler
   startGitHubSyncScheduler();
 
