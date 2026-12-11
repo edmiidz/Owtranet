@@ -33,6 +33,8 @@ const inviteSchema = z.object({
   email: z.string().email('Invalid email address').optional().or(z.literal('')),
   name: z.string().min(1, 'Name is required'),
   expires_days: z.number().min(1).max(30).default(7),
+  // '' = the active team agreement; otherwise an employment/custom version id
+  agreement_version_id: z.string().optional(),
 });
 
 type InviteFormData = z.infer<typeof inviteSchema>;
@@ -108,6 +110,8 @@ const AdminPage: React.FC = () => {
   const [assignmentsVersion, setAssignmentsVersion] = useState<any>(null);
   const [versionAssignments, setVersionAssignments] = useState<any[]>([]);
   const [assignPickerUserId, setAssignPickerUserId] = useState<string>('');
+  // Assign as the agreement that lets a member still waiting at pending_agreement in
+  const [assignGatesAccess, setAssignGatesAccess] = useState(false);
   const [editingHourlyRates, setEditingHourlyRates] = useState<Record<number, string>>({});
 
   const {
@@ -140,14 +144,21 @@ const AdminPage: React.FC = () => {
       
       switch (activeTab) {
         case 'invites':
-          const [inviteData, inviteLinksResponse] = await Promise.all([
+          const [inviteData, inviteLinksResponse, inviteVersionsResponse] = await Promise.all([
             invitesApi.getInvites(),
             fetch('/api/invite-links', {
               headers: { 'Authorization': `Bearer ${localStorage.getItem('owtranet-token')}` }
+            }),
+            // For the "Agreement" picker on the invite form
+            fetch('/api/admin/agreements/versions-with-stats', {
+              headers: { 'Authorization': `Bearer ${localStorage.getItem('owtranet-token')}` }
             })
           ]);
-          
+
           setInvites(inviteData);
+          if (inviteVersionsResponse.ok) {
+            setAgreementVersions(await inviteVersionsResponse.json());
+          }
           
           if (inviteLinksResponse.ok) {
             const inviteLinksData = await inviteLinksResponse.json();
@@ -263,6 +274,7 @@ const AdminPage: React.FC = () => {
       const inviteData = {
         ...data,
         email: data.email || undefined, // Convert empty string to undefined
+        agreement_version_id: data.agreement_version_id ? parseInt(data.agreement_version_id) : undefined,
       };
       
       const response = await invitesApi.createInvite(inviteData);
@@ -832,9 +844,12 @@ const AdminPage: React.FC = () => {
     const userId = parseInt(assignPickerUserId);
     if (!assignmentsVersion || isNaN(userId)) return;
     try {
-      await agreementsApi.assignVersionToUsers(assignmentsVersion.id, [userId]);
-      setSuccess('✅ Agreement assigned. Email notification sent.');
+      await agreementsApi.assignVersionToUsers(assignmentsVersion.id, [userId], assignGatesAccess);
+      setSuccess(assignGatesAccess
+        ? '✅ Agreement assigned. Signing it will give them access instead of the team agreement. Email notification sent.'
+        : '✅ Agreement assigned. Email notification sent.');
       setAssignPickerUserId('');
+      setAssignGatesAccess(false);
       setVersionAssignments(await agreementsApi.getVersionAssignments(assignmentsVersion.id));
     } catch (error: any) {
       setError(error.response?.data?.error || 'Failed to assign agreement');
@@ -1022,6 +1037,32 @@ const AdminPage: React.FC = () => {
                   </div>
                 </div>
 
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-1">
+                    Agreement
+                  </label>
+                  <select {...register('agreement_version_id')} className="form-input md:max-w-xl">
+                    <option value="">
+                      Team agreement{(() => {
+                        const active = agreementVersions.find(v => v.is_active && (v.agreement_type || 'team') === 'team');
+                        return active ? ` (${active.version}, active)` : ' (none active)';
+                      })()}
+                    </option>
+                    {agreementVersions
+                      .filter(v => v.agreement_type && v.agreement_type !== 'team')
+                      .map(v => (
+                        <option key={v.id} value={String(v.id)}>
+                          {v.title} ({v.version})
+                        </option>
+                      ))}
+                  </select>
+                  <p className="mt-1 text-xs text-gray-500">
+                    What this person signs before they get access. Pick another agreement for people the
+                    team agreement doesn't fit (advisors, employees…); they are never shown the team agreement.
+                    Create agreements under the Agreements tab.
+                  </p>
+                </div>
+
                 <button type="submit" className="btn btn-primary">
                   Generate Invitation
                 </button>
@@ -1073,6 +1114,12 @@ const AdminPage: React.FC = () => {
                               <p><strong>Email:</strong> {invite.email}</p>
                             )}
                             <p><strong>Created by:</strong> {invite.created_by_name}</p>
+                            <p>
+                              <strong>Agreement:</strong>{' '}
+                              {invite.agreement_title
+                                ? `${invite.agreement_title} (${invite.agreement_version})`
+                                : 'Team agreement'}
+                            </p>
                             <p><strong>Expires:</strong> {new Date(invite.expires_at).toLocaleDateString()}</p>
                             {invite.used_at && (
                               <p><strong>Used:</strong> {formatTimeAgo(invite.used_at)} by {invite.used_by_name}</p>
@@ -2588,16 +2635,32 @@ const AdminPage: React.FC = () => {
                 <div className="flex items-center gap-2 mb-4">
                   <select
                     value={assignPickerUserId}
-                    onChange={(e) => setAssignPickerUserId(e.target.value)}
+                    onChange={(e) => {
+                      setAssignPickerUserId(e.target.value);
+                      // Someone still waiting to get in most likely needs this
+                      // agreement *instead of* the team agreement.
+                      const picked = users.find(u => String(u.id) === e.target.value);
+                      setAssignGatesAccess(picked?.role === 'pending_agreement');
+                    }}
                     className="p-2 border border-gray-300 rounded text-sm"
                   >
                     <option value="">Assign to user…</option>
                     {users
                       .filter(u => u.role !== 'deactivated' && !versionAssignments.some(a => a.user_id === u.id && a.status !== 'cancelled'))
                       .map(u => (
-                        <option key={u.id} value={u.id}>{u.name} ({u.email})</option>
+                        <option key={u.id} value={u.id}>
+                          {u.name} ({u.email}){u.role === 'pending_agreement' ? ' — waiting to sign' : ''}
+                        </option>
                       ))}
                   </select>
+                  <label className="flex items-center gap-1 text-sm text-gray-700" title="For someone still waiting at the agreement step: they sign this instead of the team agreement, and get access when they do. Members who already have access keep it.">
+                    <input
+                      type="checkbox"
+                      checked={assignGatesAccess}
+                      onChange={(e) => setAssignGatesAccess(e.target.checked)}
+                    />
+                    Signing this gives access
+                  </label>
                   <button
                     onClick={assignUserToVersion}
                     disabled={!assignPickerUserId}
@@ -2615,6 +2678,14 @@ const AdminPage: React.FC = () => {
                         <p className="text-xs text-gray-500">{a.user_email}</p>
                       </div>
                       <div className="flex items-center gap-3">
+                        {!!a.gates_access && (
+                          <span
+                            className="px-2 py-1 bg-blue-100 text-blue-700 text-xs font-medium rounded-full"
+                            title="Signing this is what gives them access (instead of the team agreement)"
+                          >
+                            gives access
+                          </span>
+                        )}
                         {!!a.payroll_on_file && (
                           <span className="px-2 py-1 bg-emerald-100 text-emerald-700 text-xs font-medium rounded-full">
                             payroll details on file

@@ -653,6 +653,7 @@ CREATE TABLE `invite_codes` (
   `created_by` int NOT NULL,
   `email` varchar(255) DEFAULT NULL,
   `name` varchar(100) DEFAULT NULL,
+  `agreement_version_id` int DEFAULT NULL,
   `expires_at` datetime NOT NULL,
   `used_at` datetime DEFAULT NULL,
   `used_by` int DEFAULT NULL,
@@ -663,8 +664,10 @@ CREATE TABLE `invite_codes` (
   KEY `created_by` (`created_by`),
   KEY `used_by` (`used_by`),
   KEY `idx_code` (`code`),
+  KEY `invite_codes_ibfk_agreement` (`agreement_version_id`),
   CONSTRAINT `invite_codes_ibfk_1` FOREIGN KEY (`created_by`) REFERENCES `users` (`id`) ON DELETE CASCADE,
-  CONSTRAINT `invite_codes_ibfk_2` FOREIGN KEY (`used_by`) REFERENCES `users` (`id`) ON DELETE SET NULL
+  CONSTRAINT `invite_codes_ibfk_2` FOREIGN KEY (`used_by`) REFERENCES `users` (`id`) ON DELETE SET NULL,
+  CONSTRAINT `invite_codes_ibfk_agreement` FOREIGN KEY (`agreement_version_id`) REFERENCES `agreement_versions` (`id`) ON DELETE SET NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -1353,6 +1356,7 @@ CREATE TABLE `user_agreement_assignments` (
   `user_id` int NOT NULL,
   `agreement_version_id` int NOT NULL,
   `status` enum('pending','signed','cancelled') NOT NULL DEFAULT 'pending',
+  `gates_access` tinyint(1) NOT NULL DEFAULT '0',
   `requested_by` int DEFAULT NULL,
   `requested_at` datetime DEFAULT CURRENT_TIMESTAMP,
   `signed_at` datetime DEFAULT NULL,

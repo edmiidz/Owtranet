@@ -465,6 +465,7 @@ export const invitesApi = {
     email?: string;
     name?: string;
     expires_days?: number;
+    agreement_version_id?: number;
   }): Promise<{ inviteId: number; code: string; url: string; expires_at: string; email_sent: boolean }> => {
     const response = await api.post('/invites', data);
     return response.data;
@@ -480,6 +481,7 @@ export const invitesApi = {
     email?: string;
     name?: string;
     expires_at: string;
+    agreement?: { version: string; title: string } | null;
   }> => {
     const response = await api.get(`/invites/${code}/validate`);
     return response.data;
@@ -659,13 +661,22 @@ export const agreementsApi = {
     digital_signature: string;
     confirmations: Record<string, boolean>;
     payroll?: PayrollFormData;
-  }): Promise<{ message: string; version: string; title: string; payroll_details_saved: boolean }> => {
+  }): Promise<{
+    message: string; version: string; title: string; payroll_details_saved: boolean;
+    // Present when this signature let a pending member in (a gated assignment)
+    access_granted?: boolean; token?: string; user?: User;
+  }> => {
     const response = await api.post(`/agreements/assignment/${assignmentId}/sign`, data);
     return response.data;
   },
 
-  assignVersionToUsers: async (versionId: number, userIds: number[]): Promise<{ results: any[] }> => {
-    const response = await api.post(`/admin/agreements/versions/${versionId}/assign`, { user_ids: userIds });
+  // gatesAccess: signing it is what lets a member still at pending_agreement in,
+  // instead of the team agreement.
+  assignVersionToUsers: async (versionId: number, userIds: number[], gatesAccess = false): Promise<{ results: any[] }> => {
+    const response = await api.post(`/admin/agreements/versions/${versionId}/assign`, {
+      user_ids: userIds,
+      ...(gatesAccess ? { gates_access: true } : {}),
+    });
     return response.data;
   },
 

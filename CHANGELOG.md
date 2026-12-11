@@ -32,6 +32,9 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
   number and adds `is_pull_request`. It empties the table once (it's a copy of GitHub);
   the next GitHub sync refills every repo in `GITHUB_SYNC_REPOS` in full. Without it
   the Issues search tab stays empty; the rest of search keeps working.
+- `server/migrations/add_invite_agreement.sql`: adds `invite_codes.agreement_version_id`
+  and `user_agreement_assignments.gates_access`. Needed by the invite and agreement
+  pages; without it creating an invite or signing an assigned agreement fails.
 
 `deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
 `/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
@@ -73,6 +76,16 @@ Mobile fixes ship with the next app build.
   Instances can add their own in `$INSTANCE_DIR/articles/`; `DEFAULT_ARTICLES=off`
   turns this off.
 
+- **Choose the agreement when you invite someone.** The invite form (Admin →
+  Invitations) has an **Agreement** picker: the active team agreement (the default)
+  or any employment/custom agreement, for people the team agreement doesn't fit
+  (advisors, employees, auditors…). The invite email and the sign-up page name the
+  agreement and say it can be discussed before signing. After verifying their email
+  the person is shown only that agreement and gets access when they sign it; they
+  are never sent to the team agreement, and the team-agreement endpoint refuses
+  them. For someone already waiting at the agreement step, Admin → Agreements →
+  Assignments has **Signing this gives access**, which does the same for an
+  existing account. The invite list shows each invite's agreement.
 - **Instance agents and personas without editing core.** An instance can define
   its own AI agents in `$INSTANCE_DIR/agents.js`: new agents, replacements for
   the built-in `@assistant`, a persona per agent (text, or a function that builds
