@@ -9,7 +9,7 @@
  * token copied from a personal profile break (HTTP 403) the moment that person
  * regenerates their token. The tools are defined here instead, and they use a
  * dedicated integration token that survives personal-token rotation (see
- * docs/WEBHOOK_API.md → "Integration tokens").
+ * docs/API.md → "Integration tokens").
  *
  * Other agents: every other agent that already uses any of these tools (found
  * through ElevenLabs' dependent-agents lookup), plus any listed in

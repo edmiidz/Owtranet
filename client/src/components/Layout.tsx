@@ -16,7 +16,8 @@ import {
   XCircle,
   Users,
   Receipt,
-  CheckSquare
+  CheckSquare,
+  Sparkles
 } from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 import { useBrandingStore } from '../stores/brandingStore';
@@ -220,6 +221,7 @@ const Layout: React.FC = () => {
     { name: 'Ledger', href: '/ledger', icon: Receipt },
     { name: 'Email Request', href: '/email-request', icon: Mail },
     { name: 'Search', href: '/search', icon: Search },
+    { name: 'Connect your AI', href: '/connect-your-ai', icon: Sparkles },
   ];
 
   // Webmail exists only for the self-hosted mail provider; Email Request works for every provider

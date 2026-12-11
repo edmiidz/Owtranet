@@ -40,6 +40,8 @@ import WebmailPage from './pages/WebmailPage';
 import LogoutPage from './pages/LogoutPage';
 import LedgerPage from './pages/LedgerPage';
 import LedgerDetailPage from './pages/LedgerDetailPage';
+import OAuthAuthorizePage from './pages/OAuthAuthorizePage';
+import ConnectYourAiPage from './pages/ConnectYourAiPage';
 
 // Protected Route Component
 interface ProtectedRouteProps {
@@ -184,6 +186,16 @@ function App() {
         />
         <Route path="/test" element={<TestPage />} />
 
+        {/* Connect to your AI: consent page an assistant (Claude, ChatGPT) sends the member to */}
+        <Route
+          path="/oauth/authorize"
+          element={
+            <ProtectedRoute>
+              <OAuthAuthorizePage />
+            </ProtectedRoute>
+          }
+        />
+
         {/* Protected Routes */}
         <Route
           path="/"
@@ -213,6 +225,7 @@ function App() {
           <Route path="email-request" element={<EmailRequestPage />} />
           <Route path="profile/:username" element={<ProfilePage />} />
           <Route path="search" element={<SearchPage />} />
+          <Route path="connect-your-ai" element={<ConnectYourAiPage />} />
           <Route path="docs/:id" element={<GithubDocPage />} />
           <Route path="messages" element={<MessagesPage />} />
           <Route path="group-chat" element={<GroupChatPage />} />

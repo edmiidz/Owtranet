@@ -528,15 +528,16 @@ CREATE TABLE `github_issues` (
   `issue_number` int NOT NULL,
   `title` varchar(500) DEFAULT NULL,
   `state` varchar(20) DEFAULT NULL,
+  `is_pull_request` tinyint(1) NOT NULL DEFAULT '0',
   `assignee_github_username` varchar(100) DEFAULT NULL,
   `labels` json DEFAULT NULL,
   `html_url` varchar(500) DEFAULT NULL,
   `created_at` datetime DEFAULT NULL,
   `updated_at` datetime DEFAULT NULL,
   `synced_at` datetime DEFAULT CURRENT_TIMESTAMP,
-  `repo_name` varchar(100) DEFAULT NULL,
+  `repo_name` varchar(100) NOT NULL,
   PRIMARY KEY (`id`),
-  UNIQUE KEY `unique_issue` (`issue_number`),
+  UNIQUE KEY `unique_repo_issue` (`repo_name`,`issue_number`),
   KEY `idx_assignee` (`assignee_github_username`),
   KEY `idx_state` (`state`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
@@ -867,6 +868,62 @@ CREATE TABLE `notifications` (
   KEY `idx_is_read` (`is_read`),
   KEY `idx_created_at` (`created_at`),
   CONSTRAINT `notifications_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `oauth_clients` (
+  `client_id` varchar(64) NOT NULL,
+  `client_name` varchar(200) DEFAULT NULL,
+  `redirect_uris` json NOT NULL,
+  `client_uri` varchar(500) DEFAULT NULL,
+  `created_ip` varchar(45) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`client_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `oauth_authorization_codes` (
+  `code_hash` char(64) NOT NULL,
+  `client_id` varchar(64) NOT NULL,
+  `user_id` int NOT NULL,
+  `redirect_uri` varchar(500) NOT NULL,
+  `code_challenge` varchar(128) NOT NULL,
+  `scope` varchar(200) NOT NULL,
+  `resource` varchar(300) DEFAULT NULL,
+  `expires_at` datetime NOT NULL COMMENT 'UTC',
+  `used_at` datetime DEFAULT NULL COMMENT 'UTC',
+  `grant_id` int DEFAULT NULL COMMENT 'oauth_grants.id this code produced',
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`code_hash`),
+  KEY `idx_oauth_codes_user` (`user_id`),
+  KEY `idx_oauth_codes_expires` (`expires_at`),
+  CONSTRAINT `oauth_codes_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `oauth_grants` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `user_id` int NOT NULL,
+  `client_id` varchar(64) NOT NULL,
+  `client_name` varchar(200) DEFAULT NULL,
+  `scope` varchar(200) NOT NULL,
+  `access_token_hash` char(64) DEFAULT NULL,
+  `access_expires_at` datetime DEFAULT NULL COMMENT 'UTC',
+  `refresh_token_hash` char(64) DEFAULT NULL,
+  `refresh_expires_at` datetime DEFAULT NULL COMMENT 'UTC',
+  `last_used_at` datetime DEFAULT NULL COMMENT 'UTC',
+  `last_used_ip` varchar(45) DEFAULT NULL,
+  `revoked_at` datetime DEFAULT NULL COMMENT 'UTC',
+  `revoked_reason` varchar(100) DEFAULT NULL,
+  `created_at` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `uq_oauth_grants_access` (`access_token_hash`),
+  UNIQUE KEY `uq_oauth_grants_refresh` (`refresh_token_hash`),
+  KEY `idx_oauth_grants_user` (`user_id`,`revoked_at`),
+  CONSTRAINT `oauth_grants_user_fk` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
