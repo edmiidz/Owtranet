@@ -113,6 +113,7 @@ const AdminPage: React.FC = () => {
   // Assign as the agreement that lets a member still waiting at pending_agreement in
   const [assignGatesAccess, setAssignGatesAccess] = useState(false);
   const [editingHourlyRates, setEditingHourlyRates] = useState<Record<number, string>>({});
+  const [newAlternateEmails, setNewAlternateEmails] = useState<Record<number, string>>({});
 
   const {
     register,
@@ -317,6 +318,32 @@ const AdminPage: React.FC = () => {
       loadData();
     } catch (err: any) {
       setError(err.response?.data?.error || 'Failed to update hourly rate');
+    }
+  };
+
+  const addAlternateEmail = async (userId: number) => {
+    const email = (newAlternateEmails[userId] || '').trim();
+    if (!email) return;
+    try {
+      setError('');
+      await usersApi.addAlternateEmail(userId, email);
+      setNewAlternateEmails(prev => ({ ...prev, [userId]: '' }));
+      setSuccess(`${email} can now be used to sign in`);
+      loadData();
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Failed to add alternate email');
+    }
+  };
+
+  const removeAlternateEmail = async (userId: number, alternateId: number, email: string) => {
+    if (!window.confirm(`Stop allowing sign-in with ${email}?`)) return;
+    try {
+      setError('');
+      await usersApi.removeAlternateEmail(userId, alternateId);
+      setSuccess(`${email} removed`);
+      loadData();
+    } catch (err: any) {
+      setError(err.response?.data?.error || 'Failed to remove alternate email');
     }
   };
 
@@ -1539,6 +1566,54 @@ const AdminPage: React.FC = () => {
                             <span className="text-gray-400">Set ≥$100 to view all</span>
                           )}
                         </span>
+                      </div>
+                    </div>
+
+                    {/* Alternate sign-in emails */}
+                    <div className="mt-3 pt-3 border-t border-gray-200">
+                      <div className="flex items-start space-x-3">
+                        <label className="text-sm font-medium text-gray-700 w-32 pt-1" title="Extra addresses this member can sign in with. Notifications still go to their main email.">
+                          Also signs in with:
+                        </label>
+                        <div className="flex-1">
+                          {(userData.alternate_emails || []).length > 0 && (
+                            <div className="flex flex-wrap gap-2 mb-2">
+                              {(userData.alternate_emails || []).map(alt => (
+                                <span key={alt.id} className="inline-flex items-center px-2 py-1 bg-gray-100 text-gray-800 rounded text-sm">
+                                  {alt.email}
+                                  <button
+                                    type="button"
+                                    onClick={() => removeAlternateEmail(userData.id, alt.id, alt.email)}
+                                    className="ml-2 text-gray-500 hover:text-red-600"
+                                    title={`Remove ${alt.email}`}
+                                    aria-label={`Remove ${alt.email}`}
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              ))}
+                            </div>
+                          )}
+                          <form
+                            className="flex items-center space-x-2 max-w-md"
+                            onSubmit={(e) => { e.preventDefault(); addAlternateEmail(userData.id); }}
+                          >
+                            <input
+                              type="email"
+                              value={newAlternateEmails[userData.id] || ''}
+                              onChange={(e) => setNewAlternateEmails(prev => ({ ...prev, [userData.id]: e.target.value }))}
+                              placeholder="another@example.com"
+                              className="px-3 py-1 border border-gray-300 rounded text-sm flex-1"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!(newAlternateEmails[userData.id] || '').trim()}
+                              className="px-3 py-1 bg-blue-100 text-blue-700 hover:bg-blue-200 rounded text-sm disabled:opacity-50"
+                            >
+                              Add
+                            </button>
+                          </form>
+                        </div>
                       </div>
                     </div>
                   </div>

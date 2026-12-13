@@ -335,6 +335,16 @@ export const usersApi = {
     return response.data;
   },
 
+  addAlternateEmail: async (userId: number, email: string): Promise<{ id: number; email: string }> => {
+    const response = await api.post(`/admin/users/${userId}/alternate-emails`, { email });
+    return response.data;
+  },
+
+  removeAlternateEmail: async (userId: number, alternateId: number): Promise<ApiResponse<void>> => {
+    const response = await api.delete(`/admin/users/${userId}/alternate-emails/${alternateId}`);
+    return response.data;
+  },
+
   requestAgreement: async (userId: number): Promise<{
     message: string;
     agreement_version: string;
