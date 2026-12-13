@@ -27,7 +27,7 @@ const { buildIssueSearch } = require('./server/lib/githubIssueSearch'); // /api/
 const { syncGithubIssues } = require('./server/lib/githubIssueSync'); // GITHUB_SYNC_REPOS → github_issues
 const { findMissing: findMissingSchema, formatReport: formatSchemaReport } = require('./server/lib/schemaCheck');
 const { EMAIL_NOTIFICATION_MODES, awayMinutes: emailNotifyAwayMinutes, touchUserActivity, clearUserActivity, checkEmailNotification } = require('./server/lib/emailNotifications');
-const { findUsersByEmail } = require('./server/lib/emailIdentity'); // Gmail dot-insensitive sign-in lookup
+const { findUsersByEmail, normalizeAlternateEmail } = require('./server/lib/emailIdentity'); // sign-in lookup: Gmail dots + alternate emails
 const { canUserViewPost, visiblePostsWhere } = require('./server/lib/postVisibility');
 const oauthConnector = require('./server/lib/oauthConnector'); // Connect to your AI (OAuth + /api/mcp)
 const defaultArticles = require('./server/lib/defaultArticles'); // content/articles/*.md in every instance
@@ -2276,9 +2276,10 @@ app.post('/api/auth/register', [
       return res.status(400).json({ error: 'User already exists' });
     }
 
-    // Same Gmail mailbox under a different dot/+tag spelling is the same person
+    // Same Gmail mailbox under a different dot/+tag spelling, or another
+    // account's alternate sign-in email, is the same person
     if ((await findUsersByEmail(db, email, { columns: 'id, email' })).length > 0) {
-      return res.status(400).json({ error: 'An account already exists for this Gmail address (Gmail ignores dots). Please sign in instead.' });
+      return res.status(400).json({ error: 'An account already exists for this email address. Please sign in instead.' });
     }
     
     // Check if there's an active agreement - new users will need to sign after registration
@@ -11892,6 +11893,20 @@ app.get('/api/admin/users', authenticateToken, requireAdmin, async (req, res) =>
       'SELECT id, email, name, github_username, role, hourly_rate, created_at, last_login, company_email, company_email_created_at, company_email_last_reset FROM users ORDER BY created_at DESC'
     );
 
+    // Alternate sign-in emails (empty until add_user_alternate_emails.sql is applied)
+    let alternates = [];
+    try {
+      [alternates] = await db.execute('SELECT id, user_id, email FROM user_alternate_emails ORDER BY email');
+    } catch (err) {
+      if (err.code !== 'ER_NO_SUCH_TABLE') throw err;
+    }
+    const byUser = new Map();
+    for (const a of alternates) {
+      if (!byUser.has(a.user_id)) byUser.set(a.user_id, []);
+      byUser.get(a.user_id).push({ id: a.id, email: a.email });
+    }
+    for (const u of users) u.alternate_emails = byUser.get(u.id) || [];
+
     res.json(users);
   } catch (error) {
     console.error('Get users error:', error);
@@ -11910,6 +11925,73 @@ async function logRoleChange({ targetUserId, oldRole, newRole, changedBy, reason
     reason, actor: changedBy ? { userId: changedBy, type: req && req.apiToken ? 'api_token' : 'user' } : null
   });
 }
+
+// Alternate sign-in emails (admin): extra addresses a member can sign in with
+// (password, email link, password reset). The account's own email is unchanged.
+app.post('/api/admin/users/:userId/alternate-emails', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.userId);
+    const email = normalizeAlternateEmail(req.body && req.body.email);
+    if (!email) return res.status(400).json({ error: 'Enter a valid email address' });
+
+    const [targets] = await db.execute('SELECT id FROM users WHERE id = ?', [userId]);
+    if (targets.length === 0) return res.status(404).json({ error: 'User not found' });
+
+    const owners = await findUsersByEmail(db, email, { columns: 'id', includeCompanyEmail: true });
+    if (owners.length > 0) {
+      return res.status(409).json({
+        error: owners[0].id === userId
+          ? 'This member can already sign in with that address'
+          : 'That address already belongs to another account'
+      });
+    }
+
+    let result;
+    try {
+      [result] = await db.execute(
+        'INSERT INTO user_alternate_emails (user_id, email, added_by) VALUES (?, ?, ?)',
+        [userId, email, req.user.userId]
+      );
+    } catch (err) {
+      if (err.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'That address is already in use' });
+      if (err.code === 'ER_NO_SUCH_TABLE') {
+        return res.status(503).json({ error: 'Apply server/migrations/add_user_alternate_emails.sql first' });
+      }
+      throw err;
+    }
+
+    await audit.change(req, {
+      action: 'user.alternate_email.add', entityType: 'user', entityId: userId,
+      changes: { alternate_email: { old: null, new: email } }
+    });
+
+    res.status(201).json({ id: result.insertId, email });
+  } catch (error) {
+    console.error('Add alternate email error:', error);
+    res.status(500).json({ error: 'Failed to add alternate email' });
+  }
+});
+
+app.delete('/api/admin/users/:userId/alternate-emails/:alternateId', authenticateToken, requireAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.userId);
+    const [rows] = await db.execute(
+      'SELECT id, email FROM user_alternate_emails WHERE id = ? AND user_id = ?',
+      [req.params.alternateId, userId]
+    );
+    if (rows.length === 0) return res.status(404).json({ error: 'Alternate email not found' });
+
+    await db.execute('DELETE FROM user_alternate_emails WHERE id = ?', [rows[0].id]);
+    await audit.change(req, {
+      action: 'user.alternate_email.remove', entityType: 'user', entityId: userId,
+      changes: { alternate_email: { old: rows[0].email, new: null } }
+    });
+    res.json({ message: 'Alternate email removed' });
+  } catch (error) {
+    console.error('Remove alternate email error:', error);
+    res.status(500).json({ error: 'Failed to remove alternate email' });
+  }
+});
 
 // Update user role (admin)
 app.put('/api/admin/users/:userId/role', authenticateToken, requireAdmin, async (req, res) => {

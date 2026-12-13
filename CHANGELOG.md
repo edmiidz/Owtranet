@@ -35,6 +35,8 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 - `server/migrations/add_invite_agreement.sql`: adds `invite_codes.agreement_version_id`
   and `user_agreement_assignments.gates_access`. Needed by the invite and agreement
   pages; without it creating an invite or signing an assigned agreement fails.
+- `server/migrations/add_user_alternate_emails.sql`: creates `user_alternate_emails`.
+  Without it sign-in works as before and the admin page just can't add alternate emails.
 
 `deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
 `/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
@@ -47,6 +49,13 @@ Mobile fixes ship with the next app build.
 
 ### Added
 
+- **Alternate sign-in emails.** Admin → Users has an **Also signs in with** field on
+  each member: add another address (a second personal or work email) and the member can
+  sign in with it — password, email link or password reset — into the same account.
+  Their main email stays the one notifications go to. Gmail dots and `+tags` are
+  ignored here too, an address can belong to only one account, and registering with
+  someone's alternate email is refused like their main one. Adding and removing are
+  recorded in the audit log.
 - **Search finds GitHub issues and pull requests.** Search has an **Issues** tab
   covering the repos in `GITHUB_SYNC_REPOS`. Type a number (`42` or `#42`) to get #42
   from every synced repo that has one, `web#42` or `owner/web#42` to pick a repo, or

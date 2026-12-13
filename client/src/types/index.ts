@@ -26,6 +26,7 @@ export interface User {
   account_type?: 'human' | 'ai_agent';
   ai_agent?: AiAgentProfile | null;
   hourly_rate?: number;
+  alternate_emails?: { id: number; email: string }[]; // admin user list only
   created_at: string;
   last_login?: string;
   company_email?: string;
