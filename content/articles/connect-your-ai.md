@@ -15,10 +15,13 @@ Once it's connected, you can ask your assistant things like:
 - "Which tasks are assigned to me, and which are overdue?"
 - "Read the General channel and tell me what I missed today."
 - "Draft a post announcing the new handbook, and show it to me before posting."
+- "What came in my email today that needs an answer? Draft the replies for me to check."
 
 **The assistant works as you.** It sees exactly what you can see here: the forum posts you can open (including your own private drafts), comments, the member directory, tasks, your direct messages, and the group chat channels you can read. It can't see anything you can't, and it can't delete anything.
 
 **Posting is up to you.** When you connect, you choose whether the assistant can also post for you: create posts and comments, create and update tasks, and send direct and group chat messages in your name. If you leave that box unticked it can only read. Either way, a good assistant shows you what it's about to post and asks first.
+
+**Email is a separate choice.** If you have a {{COMPANY_SHORT_NAME}} mailbox, the page also offers **Also let it read my email**. With that ticked, the assistant can list, search and read the mail in your own mailbox and save drafts in your Drafts folder. It can't send, delete or move mail, and reading doesn't mark anything as read: you open its drafts in Webmail, check them and send them yourself. Email is written by people outside {{COMPANY_NAME}}, and a message can contain text meant to trick an assistant, so read every draft before you send it.
 
 ### The address you need
 
@@ -35,7 +38,7 @@ You need a Claude account. Every Claude plan can add custom connectors (the Free
 1. In Claude, open **[Connectors](https://claude.ai/customize/connectors)**, choose **Add**, then **Add custom connector**.
 2. Name it **{{COMPANY_SHORT_NAME}}**, paste the address above, and add it. Leave the advanced sign-in settings empty: Claude finds them by itself.
 3. Click **Connect**. A {{COMPANY_NAME}} page opens. Sign in if you're asked to.
-4. Check that the page shows your name. Tick **Also let Claude post for me** if you want that, then click **Allow**. You're back in Claude.
+4. Check that the page shows your name. Tick **Also let Claude post for me** and **Also let Claude read my email** if you want them, then click **Allow**. You're back in Claude.
 
 In a chat, Claude uses {{COMPANY_SHORT_NAME}} when your question needs it. To switch it on or off for one chat, click **+** in the message box and look under **Connectors**.
 
@@ -63,7 +66,7 @@ Then start Claude Code, run `/mcp`, choose **{{CONNECTOR_NAME}}** and **Authenti
 
 ### See or disconnect your assistants
 
-The **[Connect your AI]({{BASE_URL}}/connect-your-ai)** page lists every assistant you've connected, whether it can post, and when it was last used. **Disconnect** stops it straight away. To change what an assistant may do, disconnect it, then connect again from the assistant and tick or untick the box.
+The **[Connect your AI]({{BASE_URL}}/connect-your-ai)** page lists every assistant you've connected, whether it can post or read your email, and when it was last used. **Disconnect** stops it straight away. To change what an assistant may do, disconnect it, then connect again from the assistant and tick or untick the box.
 
 ## Use the API from your own scripts and apps
 
@@ -109,7 +112,7 @@ The full reference, with every field and response, is in the [Owtranet API docum
 
 ## Privacy
 
-What an assistant reads here (posts, messages, member details) is sent to that assistant and handled under your account's settings there, the same as anything else you paste into it. Follow {{COMPANY_NAME}}'s rules about sharing internal information, and don't connect an assistant you wouldn't trust with what you can see here.
+What an assistant reads here (posts, messages, member details, and your email if you allowed it) is sent to that assistant and handled under your account's settings there, the same as anything else you paste into it. Follow {{COMPANY_NAME}}'s rules about sharing internal information, and don't connect an assistant you wouldn't trust with what you can see here.
 
 ## Troubleshooting
 
@@ -117,4 +120,5 @@ What an assistant reads here (posts, messages, member details) is sent to that a
 - **After signing in you landed on the dashboard instead of the Allow page.** Go back to the assistant and click **Connect** again. You're signed in now, so the page opens straight away.
 - **"Your account cannot connect an AI assistant yet."** You need to sign the team agreement first, or your account isn't active. Ask an admin.
 - **The assistant can read but won't post.** You didn't tick **Also let it post for me**. Disconnect it on [Connect your AI]({{BASE_URL}}/connect-your-ai) and connect again.
+- **The assistant says it can't see your email.** Email is offered only to members with a {{COMPANY_SHORT_NAME}} mailbox, and only if you ticked **Also let it read my email**. Disconnect the assistant and connect again to tick it. Your API token never reaches email.
 - **API calls return 403 "Invalid or expired API token".** You made a new token since, or it expired. Make a new one and update your script.

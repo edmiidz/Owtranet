@@ -8,11 +8,12 @@
   "scripts": {
     "start": "node index.js",
     "start:http": "node http.js",
-    "login": "node scripts/login.js"
+    "login": "node scripts/login.js",
+    "test": "node --test test/*.test.js",
+    "test:app": "node --test test/app-service.integration.js"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.30.0",
-    "jsonwebtoken": "^9.0.2"
+    "@modelcontextprotocol/sdk": "^1.32.2"
   },
   "engines": {
     "node": ">=20.12"

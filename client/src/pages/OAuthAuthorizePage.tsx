@@ -27,6 +27,7 @@ export default function OAuthAuthorizePage() {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [allowWrite, setAllowWrite] = useState(false);
+  const [allowMail, setAllowMail] = useState(false);
 
   const search = new URLSearchParams(window.location.search);
   const params: Record<string, string> = {};
@@ -64,7 +65,9 @@ export default function OAuthAuthorizePage() {
     setBusy(true);
     setError(null);
     try {
-      const body = await aiConnectApi.authorize({ ...params, decision, allow_write: allowWrite });
+      const body = await aiConnectApi.authorize({
+        ...params, decision, allow_write: allowWrite, allow_mail: allowMail && !!details?.mailbox,
+      });
       if (!body.redirect_to) throw new Error();
       window.location.assign(body.redirect_to);
     } catch (e) {
@@ -118,6 +121,22 @@ export default function OAuthAuthorizePage() {
                   comments, create and update tasks, and send direct and group chat messages in your name.
                 </span>
               </label>
+              {details.mailbox && (
+                <label className="flex gap-2 items-start rounded-md border border-gray-200 p-3 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    className="mt-1"
+                    checked={allowMail}
+                    onChange={e => setAllowMail(e.target.checked)}
+                  />
+                  <span>
+                    <span className="font-medium">Also let {details.assistant} read my email</span>{' '}
+                    (<span className="font-mono">{details.mailbox}</span>) and save drafts there. It can't send,
+                    delete or move mail; you send its drafts yourself from Webmail. Email comes from outside{' '}
+                    {companyName}, so only allow this if you trust the assistant with what's in your mailbox.
+                  </span>
+                </label>
+              )}
               <p>It can't delete anything or see what you can't. You can disconnect any time from <span className="font-medium">Connect your AI</span>.</p>
               <p className="text-gray-500">
                 You'll return to <span className="font-mono">{details.redirect_host}</span>

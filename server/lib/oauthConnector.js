@@ -26,9 +26,13 @@ const crypto = require('crypto');
 // read  — read what the member can see (always granted).
 // write — create posts, comments, tasks and messages as the member. Only when
 //         the member ticks it on the consent page.
+// mail  — read the member's own self-hosted mailbox and save drafts in it
+//         (never send). Only when the member ticks it, separately from write:
+//         email is written by outsiders, so it is the connector's riskiest input.
 const SCOPE_READ = 'read';
 const SCOPE_WRITE = 'write';
-const RESOURCE_SCOPES = [SCOPE_READ, SCOPE_WRITE];
+const SCOPE_MAIL = 'mail';
+const RESOURCE_SCOPES = [SCOPE_READ, SCOPE_WRITE, SCOPE_MAIL];
 
 const ACCESS_TOKEN_TTL_SECS = 60 * 60;            // 1 hour
 const REFRESH_TOKEN_TTL_SECS = 90 * 24 * 60 * 60; // 90 days, renewed on every refresh
@@ -413,6 +417,7 @@ function createOAuthStore({ getDb, audit = null }) {
     return rows.map(({ redirect_uris: redirectUris, ...r }) => ({
       ...r,
       can_write: hasScope(r.scope, SCOPE_WRITE),
+      can_read_mail: hasScope(r.scope, SCOPE_MAIL),
       assistant: assistantForClient(redirectUris)
     }));
   }
@@ -443,6 +448,7 @@ function createOAuthStore({ getDb, audit = null }) {
 module.exports = {
   SCOPE_READ,
   SCOPE_WRITE,
+  SCOPE_MAIL,
   RESOURCE_SCOPES,
   ACCESS_PREFIX,
   ACCESS_TOKEN_TTL_SECS,

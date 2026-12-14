@@ -95,6 +95,8 @@ const ACCESS_RULES = {
   '/api/v1/group-chat/:group/messages': { type: 'group_channel', id: 'group' },
   '/api/webmail/emails/:uid': { type: 'email', id: 'uid' },
   '/api/webmail/emails/:uid/attachments/:index': { type: 'email_attachment', id: 'uid' },
+  // Connect your AI's email tools (the member's own mailbox, scope mail)
+  '/api/v1/webmail/messages/:uid': { type: 'email', id: 'uid' },
   '/api/github-docs/:id': { type: 'github_doc', id: 'id' },
   '/api/tasks/:id': { type: 'task', id: 'id' },
   '/api/v1/tasks/:id': { type: 'task', id: 'id' },
@@ -112,6 +114,7 @@ const ACCESS_RULES = {
   '/api/search': { search: 'global', q: ['q'] },
   '/api/users/search': { search: 'users', q: ['q'] },
   '/api/webmail/search': { search: 'webmail', q: ['q'] },
+  '/api/v1/webmail/messages': { search: 'webmail', q: ['q'] },
   '/api/v1/forum/posts': { search: 'posts', q: ['q'] },
   '/api/v1/members': { search: 'members', q: ['q'] },
   '/api/tasks': { search: 'tasks', q: ['search'] },

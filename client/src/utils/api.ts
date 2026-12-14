@@ -869,6 +869,7 @@ export interface AiConnection {
   client_name: string | null;
   scope: string;
   can_write: boolean;
+  can_read_mail: boolean;
   created_at: string;
   last_used_at: string | null;
 }
@@ -878,6 +879,8 @@ export interface OAuthRequestDetails {
   redirect_host: string;
   is_loopback: boolean;
   user: { name: string | null; email: string };
+  /** The member's self-hosted mailbox address; null = no email option. */
+  mailbox: string | null;
 }
 
 export interface PersonalApiToken {
