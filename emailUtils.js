@@ -688,11 +688,14 @@ class EmailManager {
     }
   }
 
-  async saveDraft(emailConfig, { to, cc, bcc, subject, text }) {
+  // inReplyTo / references thread a reply draft (Connect your AI's save_mail_draft).
+  async saveDraft(emailConfig, { to, cc, bcc, subject, text, inReplyTo, references }) {
     const draftId = `<draft-${crypto.randomUUID()}@${process.env.COMPANY_EMAIL_DOMAIN || 'intranet.local'}>`;
     const message = await this.createRFC2822Message({
       from: emailConfig.email_address,
       to, cc, bcc, subject: subject || '(no subject)', text: text || '',
+      ...(inReplyTo ? { inReplyTo } : {}),
+      ...(references ? { references } : {}),
       disableFileAccess: true, disableUrlAccess: true
     }, draftId);
     const { imap } = await this.connectToMailbox(emailConfig, 'Drafts');

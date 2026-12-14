@@ -62,11 +62,11 @@ X-API-Key: <token>
 |------|-----------------|---------|----------|
 | **Personal** | **Connect your AI → Your API token** (or `POST /api/user/generate-token` with a web session) | you, with everything you can do in the web app | 1 year. A member has **one at a time**: making a new one switches the old one off everywhere |
 | **Integration** | Provisioned by an operator (below), usually owned by user 1, the System account | the System account, or a member it names with `acting_user_id` | no expiry; personal-token rotation never touches it |
-| **AI connector** (`owt_at_…`) | Issued by OAuth when a member connects Claude, ChatGPT or Claude Code | the member who connected it, **read-only unless they allowed posting** | 1 hour, refreshed by the assistant; ends when the member disconnects |
+| **AI connector** (`owt_at_…`) | Issued by OAuth when a member connects Claude, ChatGPT or Claude Code | the member who connected it, **read-only unless they allowed posting**; their email only if they allowed that too | 1 hour, refreshed by the assistant; ends when the member disconnects |
 
 `GET /api/v1/auth/verify` tells you which kind a token is (`kind`: `personal`,
-`integration` or `ai_connector`), whether it may write (`can_write`) and who it
-acts as (`user`).
+`integration` or `ai_connector`), whether it may write (`can_write`), whether it
+may read the member's email (`can_read_mail`) and who it acts as (`user`).
 
 **What a token can see.** A token sees exactly what the member it acts as sees
 in the web app, and nothing more:
@@ -677,8 +677,27 @@ POST /api/v1/upload/image    (multipart, field `image`)
 Stores an image and returns its `url`, ready to use in a post's Markdown
 (`![alt](url)`).
 
+## Email (AI connector only)
+
+The member's own self-hosted mailbox, for Connect your AI's email tools
+([CONNECT_YOUR_AI.md](CONNECT_YOUR_AI.md#email)). Only an **AI connector** token
+whose member ticked **Also let it read my email** may call these
+(`can_read_mail: true`); personal and integration tokens get `403`, and
+`acting_user_id` is refused. A member with no active self-hosted mailbox gets
+`404`. Nothing here sends, deletes, moves or marks mail read.
+
+| Endpoint | Does |
+|----------|------|
+| `GET /api/v1/webmail/folders` | `{ mailbox, folders: [{ name, path, special }] }` (`special`: `inbox`, `sent`, `drafts`, `trash`, `junk`, `archive`) |
+| `GET /api/v1/webmail/messages?folder=INBOX&q=&limit=20&cursor=` | Newest first: `{ folder, messages: [{ uid, folder, date, from, to, cc, subject, unread, has_attachments, message_id }], next_cursor }`. `q` searches headers and body. Pass `next_cursor` back as `cursor` for older messages; `limit` 1–50 |
+| `GET /api/v1/webmail/messages/:uid?folder=INBOX&text_offset=0` | One message as plain text (up to 30,000 characters from `text_offset`; `next_text_offset` is set when there is more), attachment names, types and sizes, and `untrusted: true` |
+| `POST /api/v1/webmail/drafts` | Body `{ to, cc, subject, text, reply_to_uid, reply_to_folder }`. Saves a plain-text draft in Drafts and returns `201 { saved: true, sent: false, message_id }`. `reply_to_uid` threads it (In-Reply-To, References) and defaults the subject to `Re: …`. Fields must be one line; there is no `bcc` |
+
+Reads and searches are recorded in `access_log` like webmail's own.
+
 ## Out of scope
 
 Deleting through the API (use the web app), marking messages read, attachment
-content, and per-token capability scopes for personal tokens are not implemented.
+content, sending email, and per-token capability scopes for personal tokens are
+not implemented.
 

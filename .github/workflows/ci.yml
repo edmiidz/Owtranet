@@ -74,3 +74,8 @@ jobs:
         env:
           OWTRANET_MCP_TEST_PORT: 3306
         run: npm ci && npm run test:app
+      - name: Connect your AI email tools against the Owtranet API
+        env:
+          OWTRANET_TEST_MYSQL_PORT: 3306
+          DB_USER: root
+        run: node --test test/connectorMail.integration.js

@@ -115,7 +115,19 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 - **Attachment metadata for agent reads.** The Webmail API supplies file names,
   types and sizes to the MCP without transferring attachment contents across
   the HTTP boundary. Ordinary Webmail clients keep their existing download path.
-
+- **Connect your AI can read your email (if you allow it).** Members with a
+  self-hosted mailbox get a third box on the consent page, **Also let it read my
+  email**, unticked by default. With it, Claude, ChatGPT or Claude Code can list,
+  search and read the member's own mailbox and save plain-text drafts (threaded
+  replies too) in Drafts. They can't send, delete, move or mark anything read:
+  the member sends drafts from Webmail. Messages come back as plain text in
+  parts, attachments by name and size only, and marked untrusted, because email
+  is written by outsiders. Drafts refuse multi-line address or subject fields
+  and have no Bcc. The new `/api/v1/webmail/*` routes accept only connector
+  tokens with this `mail` scope; personal and integration tokens never read
+  mail. The Connect your AI page shows which assistants can read email. See
+  docs/CONNECT_YOUR_AI.md "Email". No migration; existing connections keep
+  working without email until the member connects again.
 - **Instance agents and personas without editing core.** An instance can define
   its own AI agents in `$INSTANCE_DIR/agents.js`: new agents, replacements for
   the built-in `@assistant`, a persona per agent (text, or a function that builds

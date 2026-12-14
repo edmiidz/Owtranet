@@ -490,7 +490,11 @@ async function authenticateApiToken(req, res, next) {
         return res.status(403).json({ error: 'This API token cannot act on behalf of another user' });
       }
       const canWrite = oauthConnector.hasScope(grant.scope, oauthConnector.SCOPE_WRITE);
-      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !canWrite) {
+      // mail: read the member's mailbox and save drafts there. Saving a draft is
+      // the one non-GET a mail-only connection may make (/api/v1/webmail/drafts).
+      const canReadMail = oauthConnector.hasScope(grant.scope, oauthConnector.SCOPE_MAIL);
+      const mailRoute = /^\/api\/v1\/webmail(\/|\?|$)/.test(req.originalUrl);
+      if (!['GET', 'HEAD', 'OPTIONS'].includes(req.method) && !canWrite && !(mailRoute && canReadMail)) {
         return res.status(403).json({
           error: 'This AI assistant connection is read-only. Reconnect it and allow it to post and send messages.'
         });
@@ -502,6 +506,7 @@ async function authenticateApiToken(req, res, next) {
         permissions: { scope: grant.scope },
         oauthGrantId: grant.grantId,
         canWrite,
+        canReadMail,
         last_used_at: null
       };
       req.isApiRequest = true;
@@ -546,6 +551,7 @@ async function authenticateApiToken(req, res, next) {
     req.apiToken = apiToken;
     req.apiToken.kind = apiToken.name && apiToken.name.endsWith(' - Personal API Token') ? 'personal' : 'integration';
     req.apiToken.canWrite = true;
+    req.apiToken.canReadMail = false; // email is for AI connector connections only
     req.isApiRequest = true;
     req.user = userContextFromRow(owner);
 
@@ -9547,6 +9553,8 @@ app.get('/api/v1/auth/verify', authenticateApiToken, async (req, res) => {
     // or ai_connector (an OAuth access token from Connect to your AI)
     kind: req.apiToken.kind,
     can_write: !!req.apiToken.canWrite,
+    // true only for an AI connector the member allowed to read their email
+    can_read_mail: !!req.apiToken.canReadMail,
     permissions: req.apiToken.permissions,
     user: req.user ? { id: req.user.userId, name: req.user.name, role: req.user.role } : null,
     acting_user: !!req.actingUser,
@@ -11641,7 +11649,8 @@ app.post('/api/webmail/draft', authenticateWebmailTool, [
       return res.status(404).json({ error: 'Email account not found or not configured' });
     }
 
-    const draftId = await emailManager.saveDraft(emailConfig, req.body);
+    const { to, cc, bcc, subject, text } = req.body;
+    const draftId = await emailManager.saveDraft(emailConfig, { to, cc, bcc, subject, text });
     res.json({ message: 'Draft saved successfully', draftId });
 
   } catch (error) {
@@ -11649,6 +11658,127 @@ app.post('/api/webmail/draft', authenticateWebmailTool, [
     res.status(500).json({
       error: 'Could not confirm that the draft was saved. Check the Drafts folder before retrying.'
     });
+  }
+});
+
+// ── Email for Connect your AI (/api/v1/webmail/*) ──────────────
+// The MCP tools list_mail_folders, list_mail, read_mail and save_mail_draft
+// (server/lib/mcpTools.js) call these. Only an AI connector token whose member
+// ticked "read my email" on the consent page (scope mail) gets in. Personal
+// and integration tokens never do: an integration token can act as any member,
+// and a personal token can't be limited to this. The mailbox is always the
+// token member's own, found as webmail finds it (getUserEmailConfig). Nothing
+// here sends, deletes, moves or marks mail read (IMAP fetches peek).
+const connectorMail = require('./server/lib/connectorMail');
+
+async function requireConnectorMail(req, res, next) {
+  if (!req.apiToken || req.apiToken.kind !== 'ai_connector' || !req.apiToken.canReadMail) {
+    return res.status(403).json({
+      error: 'Email is only available to an AI assistant the member connected with "read my email" ticked. ' +
+        'Disconnect it under Connect your AI, connect again and tick the email box.'
+    });
+  }
+  try {
+    const account = await getUserEmailConfig(req.user.userId);
+    if (!account || !account.email_password_encrypted) {
+      return res.status(404).json({ error: `This member has no mailbox on ${COMPANY_SHORT_NAME}'s mail server.` });
+    }
+    req.connectorMailbox = account;
+    next();
+  } catch (error) {
+    console.error('Connector mailbox lookup failed:', error.message);
+    res.status(503).json({ error: 'The mailbox could not be looked up. Try again.' });
+  }
+}
+
+function connectorMailError(res, error, what) {
+  if (res.destroyed) return;
+  if (error instanceof connectorMail.MailRequestError || error instanceof WebmailPageError) {
+    return res.status(error.status).json({ error: error.message });
+  }
+  if (/nonexistent|doesn't exist|not exist|unknown mailbox/i.test(error && error.message || '')) {
+    return res.status(404).json({ error: 'No such folder. Call list_mail_folders for the folder names.' });
+  }
+  console.error(`Connector mail ${what} failed:`, error.message);
+  res.status(502).json({ error: 'The mail server did not answer. Try again in a moment.' });
+}
+
+app.get('/api/v1/webmail/folders', authenticateApiToken, requireConnectorMail, async (req, res) => {
+  try {
+    const boxes = await emailManager.getMailboxes(req.connectorMailbox);
+    res.json({ mailbox: req.connectorMailbox.email_address, folders: connectorMail.folderList(boxes) });
+  } catch (error) {
+    connectorMailError(res, error, 'folders');
+  }
+});
+
+// Newest first, in pages. ?q= searches the folder (IMAP TEXT: headers and body).
+app.get('/api/v1/webmail/messages', authenticateApiToken, requireConnectorMail, async (req, res) => {
+  try {
+    const folder = connectorMail.folderParam(req.query.folder);
+    const limit = connectorMail.limitParam(req.query.limit);
+    const q = req.query.q === undefined ? '' : req.query.q;
+    if (typeof q !== 'string' || q.length > 500 || /[\r\n\0]/.test(q)) {
+      return res.status(400).json({ error: 'q must be one line of text, up to 500 characters.' });
+    }
+    const options = webmailListOptions({ mailbox: folder, limit: String(limit), page: 'true', cursor: req.query.cursor || undefined });
+    const result = await emailManager.fetchEmails(req.connectorMailbox, {
+      ...options, search: q.trim() ? [['TEXT', q.trim()]] : ['ALL'], signal: webmailReadSignal(res)
+    });
+    res.json({
+      folder,
+      query: q.trim() || undefined,
+      messages: result.emails.map(e => connectorMail.listItem(e, folder)),
+      next_cursor: result.nextCursor || null
+    });
+  } catch (error) {
+    connectorMailError(res, error, 'list');
+  }
+});
+
+app.get('/api/v1/webmail/messages/:uid', authenticateApiToken, requireConnectorMail, async (req, res) => {
+  try {
+    const folder = connectorMail.folderParam(req.query.folder);
+    const uid = connectorMail.uidParam(req.params.uid);
+    const offset = Math.max(0, parseInt(req.query.text_offset, 10) || 0);
+    const email = await emailManager.fetchEmailByUid(req.connectorMailbox, uid, folder, { metadataOnly: true });
+    if (!email) return res.status(404).json({ error: `No message ${uid} in ${folder}. UIDs belong to one folder.` });
+    res.json(connectorMail.messageBody(email, folder, { offset }));
+  } catch (error) {
+    connectorMailError(res, error, 'read');
+  }
+});
+
+// Saves to Drafts; never sends. reply_to_uid (+ reply_to_folder) threads it as
+// a reply: In-Reply-To, References and a "Re:" subject from that message.
+app.post('/api/v1/webmail/drafts', authenticateApiToken, requireConnectorMail, async (req, res) => {
+  try {
+    const fields = connectorMail.draftFields(req.body);
+    let thread = {};
+    if (req.body && req.body.reply_to_uid !== undefined && req.body.reply_to_uid !== null) {
+      const folder = connectorMail.folderParam(req.body.reply_to_folder);
+      const uid = connectorMail.uidParam(req.body.reply_to_uid);
+      const original = await emailManager.fetchEmailByUid(req.connectorMailbox, uid, folder, { metadataOnly: true });
+      if (!original) return res.status(404).json({ error: `No message ${uid} in ${folder} to reply to.` });
+      thread = connectorMail.replyHeaders(original, fields);
+    }
+    if (!fields.to && !fields.subject && !fields.text && !thread.inReplyTo) {
+      return res.status(400).json({ error: 'A draft needs at least a recipient, a subject or some text.' });
+    }
+    const draftId = await emailManager.saveDraft(req.connectorMailbox, { ...fields, ...thread });
+    res.status(201).json({
+      saved: true,
+      sent: false,
+      folder: 'Drafts',
+      message_id: draftId,
+      note: 'Saved in Drafts, not sent. The member reviews and sends it from webmail.'
+    });
+  } catch (error) {
+    if (!(error instanceof connectorMail.MailRequestError)) {
+      console.error('Connector draft failed:', error.message);
+      return res.status(502).json({ error: 'Could not confirm that the draft was saved. Check Drafts before trying again.' });
+    }
+    connectorMailError(res, error, 'draft');
   }
 });
 
@@ -14728,7 +14858,16 @@ app.use('/api/radio', require('./server/routes/radio')({ db: dbProxy, authentica
 {
   const createOAuthRoutes = require('./server/routes/oauth');
   app.use(createOAuthRoutes.wellKnownRouter({ siteName: COMPANY_NAME }));
-  app.use('/api/oauth', createOAuthRoutes({ store: oauthStore, getDb: () => db, authenticateToken }));
+  app.use('/api/oauth', createOAuthRoutes({
+    store: oauthStore,
+    getDb: () => db,
+    authenticateToken,
+    // The consent page offers email only to members with a self-hosted mailbox.
+    mailboxFor: async userId => {
+      const account = await getUserEmailConfig(userId);
+      return account && account.email_password_encrypted ? account.email_address : null;
+    }
+  }));
   app.use('/api/mcp', require('./server/routes/mcp')({
     apiBase: () => `http://127.0.0.1:${PORT}`,
     siteName: COMPANY_NAME,

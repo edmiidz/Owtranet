@@ -133,7 +133,13 @@ async function validateAuthorizeRequest(store, q) {
   return { client };
 }
 
-module.exports = function createOAuthRoutes({ store, getDb, authenticateToken }) {
+/**
+ * @param {object} opts
+ * @param {(userId: number) => Promise<string|null>} [opts.mailboxFor]
+ *   The member's self-hosted mailbox address, or null when they have none. The
+ *   consent page offers email access only to members with one.
+ */
+module.exports = function createOAuthRoutes({ store, getDb, authenticateToken, mailboxFor = async () => null }) {
   const router = express.Router();
 
   // ---- RFC 7591 dynamic client registration
@@ -235,7 +241,8 @@ module.exports = function createOAuthRoutes({ store, getDb, authenticateToken })
         assistant,
         redirect_host: new URL(redirectUri).host,
         is_loopback: oauth.isLoopback(redirectUri),
-        user: { name: user.name, email: user.email }
+        user: { name: user.name, email: user.email },
+        mailbox: await mailboxFor(user.id)
       });
     } catch (e) {
       console.error('[AI connector] authorize details failed:', e);
@@ -255,10 +262,13 @@ module.exports = function createOAuthRoutes({ store, getDb, authenticateToken })
       if (q.decision !== 'allow') {
         return res.json({ redirect_to: redirectWith(q.redirect_uri, { error: 'access_denied', state: q.state, iss: oauth.issuer() }) });
       }
-      // read always; write only when the member ticked it.
-      const grantedScope = q.allow_write === true || q.allow_write === 'true'
-        ? `${oauth.SCOPE_READ} ${oauth.SCOPE_WRITE}`
-        : oauth.SCOPE_READ;
+      // read always; write and mail only when the member ticked them. Mail also
+      // needs a self-hosted mailbox, checked again here, not only on the page.
+      const ticked = v => v === true || v === 'true';
+      const scopes = [oauth.SCOPE_READ];
+      if (ticked(q.allow_write)) scopes.push(oauth.SCOPE_WRITE);
+      if (ticked(q.allow_mail) && await mailboxFor(user.id)) scopes.push(oauth.SCOPE_MAIL);
+      const grantedScope = scopes.join(' ');
       const code = await store.createAuthorizationCode({
         clientId: v.client.client_id,
         userId: user.id,

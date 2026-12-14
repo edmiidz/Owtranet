@@ -150,6 +150,7 @@ export default function ConnectYourAiPage() {
                   <div className="font-medium text-gray-800">{c.assistant}</div>
                   <div className="text-gray-500">
                     {c.can_write ? 'Reads and posts for you' : 'Reads only'}
+                    {c.can_read_mail ? ' · reads your email, saves drafts' : ''}
                     {' · '}connected {when(c.created_at)} · last used {when(c.last_used_at)}
                   </div>
                 </div>
