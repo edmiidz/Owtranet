@@ -36,11 +36,11 @@ Every assistant uses the same address:
 You need a Claude account. Every Claude plan can add custom connectors (the Free plan allows one).
 
 1. In Claude, open **[Connectors](https://claude.ai/customize/connectors)**, choose **Add**, then **Add custom connector**.
-2. Name it **{{COMPANY_SHORT_NAME}}**, paste the address above, and add it. Leave the advanced sign-in settings empty: Claude finds them by itself.
+2. Name it **{{CONNECTOR_TITLE}}**, paste the address above, and add it. Leave the advanced sign-in settings empty: Claude finds them by itself.
 3. Click **Connect**. A {{COMPANY_NAME}} page opens. Sign in if you're asked to.
 4. Check that the page shows your name. Tick **Also let Claude post for me** and **Also let Claude read my email** if you want them, then click **Allow**. You're back in Claude.
 
-In a chat, Claude uses {{COMPANY_SHORT_NAME}} when your question needs it. To switch it on or off for one chat, click **+** in the message box and look under **Connectors**.
+In a chat, Claude uses {{CONNECTOR_TITLE}} when your question needs it. To switch it on or off for one chat, click **+** in the message box and look under **Connectors**.
 
 On a **Claude Team or Enterprise** plan, an owner adds the connector once for the organization; each person then clicks **Connect** and signs in with their own {{COMPANY_SHORT_NAME}} account, so everyone sees only what they can see here.
 
@@ -49,7 +49,7 @@ On a **Claude Team or Enterprise** plan, an owner adds the connector once for th
 ChatGPT adds outside tools as custom **apps** (MCP servers). Only some ChatGPT plans allow this, and on business workspaces it is often limited to admins. OpenAI changes these rules and screens often; see OpenAI's help on *developer mode and MCP apps* for the current details.
 
 1. In ChatGPT on the web, open **Settings** and find where custom apps are added (at the time of writing, **Apps**; it may be called **Connectors**). Create a custom app or add an MCP server.
-2. Name it **{{COMPANY_SHORT_NAME}}**, paste the address above as the server URL, and choose **OAuth** for authentication. Leave the client ID and secret empty.
+2. Name it **{{CONNECTOR_TITLE}}**, paste the address above as the server URL, and choose **OAuth** for authentication. Leave the client ID and secret empty.
 3. Create the app and connect it. A {{COMPANY_NAME}} page opens: sign in, check your name, decide whether ChatGPT may post for you, and click **Allow**.
 
 Some plans allow read-only apps only. In that case leave **Also let ChatGPT post for me** unticked.

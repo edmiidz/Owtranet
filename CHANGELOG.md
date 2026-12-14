@@ -115,6 +115,11 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 - **Attachment metadata for agent reads.** The Webmail API supplies file names,
   types and sizes to the MCP without transferring attachment contents across
   the HTTP boundary. Ordinary Webmail clients keep their existing download path.
+- **Name the Connect your AI connector.** `MCP_CONNECTOR_NAME` (default
+  `COMPANY_SHORT_NAME`) is the name the default article, the Connect your AI page
+  and the MCP server's metadata give members for the connector, and its slug is
+  the Claude Code server name. Set it when the company name is already taken by
+  another connector, for example `"Example Intranet"`.
 - **Connect your AI can read your email (if you allow it).** Members with a
   self-hosted mailbox get a third box on the consent page, **Also let it read my
   email**, unticked by default. With it, Claude, ChatGPT or Claude Code can list,

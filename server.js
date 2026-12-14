@@ -64,6 +64,12 @@ const COMPANY_NAME = process.env.COMPANY_NAME || 'Owtranet';
 const COMPANY_SHORT_NAME = process.env.COMPANY_SHORT_NAME || COMPANY_NAME;
 const COMPANY_EMAIL_DOMAIN = process.env.COMPANY_EMAIL_DOMAIN || '';
 const SITE_NAME = `${COMPANY_NAME} Intranet`;
+// What members name this community's connector in Claude, ChatGPT or Claude
+// Code (Connect your AI). Defaults to COMPANY_SHORT_NAME; set MCP_CONNECTOR_NAME
+// when that would clash with another connector the members use, such as a
+// product with the company's name. The slug is Claude Code's server name.
+const MCP_CONNECTOR_NAME = (process.env.MCP_CONNECTOR_NAME || '').trim() || COMPANY_SHORT_NAME;
+const MCP_CONNECTOR_SLUG = MCP_CONNECTOR_NAME.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'community';
 const SITE_TEAM = `${COMPANY_NAME} Intranet Team`;
 const BASE_URL = process.env.BASE_URL || 'https://intranet.example.com';
 // Where "someone tried to sign in with an unknown address" alerts go. Unset = no alert.
@@ -965,6 +971,8 @@ app.get('/api/config/branding', (req, res) => {
     emailProviders: EMAIL_PROVIDER_OPTIONS,
     defaultEmailProvider: DEFAULT_EMAIL_PROVIDER,
     emailNotifyAwayMinutes: emailNotifyAwayMinutes(),
+    mcpConnectorName: MCP_CONNECTOR_NAME,
+    mcpConnectorSlug: MCP_CONNECTOR_SLUG,
   });
 });
 
@@ -14857,7 +14865,7 @@ app.use('/api/radio', require('./server/routes/radio')({ db: dbProxy, authentica
 // the member's own token, so the public API decides what they may see and do.
 {
   const createOAuthRoutes = require('./server/routes/oauth');
-  app.use(createOAuthRoutes.wellKnownRouter({ siteName: COMPANY_NAME }));
+  app.use(createOAuthRoutes.wellKnownRouter({ siteName: MCP_CONNECTOR_NAME }));
   app.use('/api/oauth', createOAuthRoutes({
     store: oauthStore,
     getDb: () => db,
@@ -14871,6 +14879,7 @@ app.use('/api/radio', require('./server/routes/radio')({ db: dbProxy, authentica
   app.use('/api/mcp', require('./server/routes/mcp')({
     apiBase: () => `http://127.0.0.1:${PORT}`,
     siteName: COMPANY_NAME,
+    title: MCP_CONNECTOR_NAME,
     version: require('./package.json').version
   }));
 }
@@ -14982,7 +14991,8 @@ async function startServer() {
       COMPANY_NAME,
       COMPANY_SHORT_NAME,
       SITE_NAME,
-      CONNECTOR_NAME: COMPANY_SHORT_NAME.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'community'
+      CONNECTOR_TITLE: MCP_CONNECTOR_NAME,
+      CONNECTOR_NAME: MCP_CONNECTOR_SLUG
     }
   });
 

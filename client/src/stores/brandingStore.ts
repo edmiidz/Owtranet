@@ -17,6 +17,9 @@ interface BrandingState {
   defaultEmailProvider: EmailProvider;
   /** Minutes without web/mobile activity before notification emails resume (EMAIL_NOTIFY_AWAY_MINUTES) */
   emailNotifyAwayMinutes: number;
+  /** Name members give the Connect your AI connector (MCP_CONNECTOR_NAME), and its Claude Code slug */
+  mcpConnectorName: string;
+  mcpConnectorSlug: string;
   loaded: boolean;
   fetchBranding: () => Promise<void>;
 }
@@ -30,6 +33,8 @@ export const useBrandingStore = create<BrandingState>((set, get) => ({
   emailProviders: DEFAULT_EMAIL_PROVIDERS,
   defaultEmailProvider: 'self_hosted',
   emailNotifyAwayMinutes: 10,
+  mcpConnectorName: '',
+  mcpConnectorSlug: '',
   loaded: false,
 
   fetchBranding: async () => {
@@ -47,6 +52,8 @@ export const useBrandingStore = create<BrandingState>((set, get) => ({
           emailProviders: Array.isArray(data.emailProviders) && data.emailProviders.length > 0 ? data.emailProviders : DEFAULT_EMAIL_PROVIDERS,
           defaultEmailProvider: data.defaultEmailProvider || 'self_hosted',
           emailNotifyAwayMinutes: Number(data.emailNotifyAwayMinutes) > 0 ? Number(data.emailNotifyAwayMinutes) : 10,
+          mcpConnectorName: data.mcpConnectorName || '',
+          mcpConnectorSlug: data.mcpConnectorSlug || '',
           loaded: true,
         });
       }

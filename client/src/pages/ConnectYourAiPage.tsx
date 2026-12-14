@@ -49,8 +49,10 @@ function CopyField({ value, label }: { value: string; label: string }) {
 }
 
 export default function ConnectYourAiPage() {
-  const { companyName, companyShortName, baseUrl } = useBrandingStore();
-  const cliName = (companyShortName || companyName || 'community').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'community';
+  const { companyName, companyShortName, baseUrl, mcpConnectorName, mcpConnectorSlug } = useBrandingStore();
+  const connectorName = mcpConnectorName || companyShortName || companyName;
+  const cliName = mcpConnectorSlug
+    || (connectorName || 'community').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'community';
   const [url, setUrl] = useState(`${baseUrl || window.location.origin}/api/mcp`);
   const [connections, setConnections] = useState<AiConnection[]>([]);
   const [loaded, setLoaded] = useState(false);
@@ -118,7 +120,7 @@ export default function ConnectYourAiPage() {
           <li>
             <span className="font-medium">Claude</span> (web, desktop or mobile): open{' '}
             <a className="text-primary-600 hover:underline" href="https://claude.ai/customize/connectors" target="_blank" rel="noreferrer">Connectors</a>,
-            choose <em>Add → Add custom connector</em>, name it {companyName}, paste the address and add it. Then
+            choose <em>Add → Add custom connector</em>, name it <span className="font-medium">{connectorName}</span>, paste the address and add it. Then
             click <em>Connect</em>, sign in here if asked, and click <em>Allow</em>.
           </li>
           <li>

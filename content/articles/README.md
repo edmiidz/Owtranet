@@ -10,7 +10,8 @@ account, with these placeholders filled in for the instance:
 | `{{BASE_URL}}` | the community's address |
 | `{{MCP_URL}}` | `{{BASE_URL}}/api/mcp`, the Connect your AI address |
 | `{{SITE_NAME}}` | `{{COMPANY_NAME}} Intranet` |
-| `{{CONNECTOR_NAME}}` | `{{COMPANY_SHORT_NAME}}` as a command-line name (`owtranet-demo`) |
+| `{{CONNECTOR_TITLE}}` | the name members give the Connect your AI connector: `MCP_CONNECTOR_NAME`, default `{{COMPANY_SHORT_NAME}}` |
+| `{{CONNECTOR_NAME}}` | `{{CONNECTOR_TITLE}}` as a command-line name (`owtranet-demo`) |
 
 Admins stay in charge: an article they edit or delete is never overwritten or
 put back. When a file here changes, communities whose copy is untouched get the

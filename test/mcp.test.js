@@ -146,3 +146,19 @@ test('mail tools only for a connection with the mail scope, and they call /api/v
   assert.match(tools.find(t => t.name === 'save_mail_draft').description, /NOT sent/);
   assert.ok(!('bcc' in tools.find(t => t.name === 'save_mail_draft').inputSchema.properties), 'no Bcc on connector drafts');
 }));
+
+test('the connector title can differ from the community name', async () => {
+  const app = express();
+  app.use(express.json());
+  app.use('/api/mcp', createMcpRoutes({ apiBase: () => 'http://api.test', siteName: 'Example', title: 'Example Intranet', fetchImpl: stubApi([]) }));
+  const server = await new Promise(r => { const s = app.listen(0, () => r(s)); });
+  try {
+    const res = await fetch(`http://127.0.0.1:${server.address().port}/api/mcp`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer reader' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18' } })
+    });
+    const { result } = await res.json();
+    assert.equal(result.serverInfo.title, 'Example Intranet');
+    assert.match(result.instructions, /^Example is a private member community/);
+  } finally { server.close(); }
+});
