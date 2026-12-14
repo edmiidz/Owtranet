@@ -46,17 +46,19 @@ function rpcError(id, code, message) {
   return { jsonrpc: '2.0', id: id === undefined ? null : id, error: { code, message } };
 }
 
-module.exports = function createMcpRoutes({ apiBase, siteName = 'Owtranet', version = '1.0.0', fetchImpl }) {
+// siteName: the community's name, in the instructions and messages.
+// title: the connector's name as members see it (MCP_CONNECTOR_NAME), default siteName.
+module.exports = function createMcpRoutes({ apiBase, siteName = 'Owtranet', title, version = '1.0.0', fetchImpl }) {
   const router = express.Router();
   const doFetch = fetchImpl || ((...a) => fetch(...a));
   const tools = createTools({ apiBase, fetchImpl: doFetch });
-  const serverInfo = { name: 'owtranet', title: siteName, version };
+  const serverInfo = { name: 'owtranet', title: title || siteName, version };
 
   function challenge(res, error) {
     const parts = [`resource_metadata="${oauth.resourceMetadataUrl()}"`, `scope="${oauth.RESOURCE_SCOPES.join(' ')}"`];
     if (error) parts.unshift(`error="${error}"`);
     res.set('WWW-Authenticate', `Bearer ${parts.join(', ')}`);
-    return res.status(401).json(rpcError(null, -32001, `Authentication required: connect ${siteName} in your AI assistant.`));
+    return res.status(401).json(rpcError(null, -32001, `Authentication required: connect ${title || siteName} in your AI assistant.`));
   }
 
   async function requireCaller(req, res, next) {

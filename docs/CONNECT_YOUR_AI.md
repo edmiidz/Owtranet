@@ -193,7 +193,14 @@ says this in general terms).
    The first returns JSON naming `/api/mcp`; the second shows
    `WWW-Authenticate: Bearer resource_metadata="…"`.
 
-Optional settings (`.env`): `OAUTH_ISSUER`, `OAUTH_EXTRA_REDIRECT_URIS`
+**The connector's name.** Members name the connector when they add it, and the
+default article, the Connect your AI page and the server's own metadata suggest
+`COMPANY_SHORT_NAME`. If your members already have a connector by that name (say
+your company also sells a product with an MCP server of its own), set
+`MCP_CONNECTOR_NAME`, for example `"Example Intranet"`. Claude Code's server name
+is its slug (`example-intranet`).
+
+Optional settings (`.env`): `MCP_CONNECTOR_NAME`, `OAUTH_ISSUER`, `OAUTH_EXTRA_REDIRECT_URIS`
 (comma-separated exact `https://` callbacks), `OAUTH_REGISTER_LIMIT_PER_HOUR`.
 
 ## Without OAuth: an API token as a header

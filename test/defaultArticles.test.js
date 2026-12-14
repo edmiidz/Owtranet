@@ -12,6 +12,7 @@ const VARS = {
   COMPANY_NAME: 'Example Co',
   COMPANY_SHORT_NAME: 'Example',
   SITE_NAME: 'Example Co Intranet',
+  CONNECTOR_TITLE: 'Example',
   CONNECTOR_NAME: 'example'
 };
 
