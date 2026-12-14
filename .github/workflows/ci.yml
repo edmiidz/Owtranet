@@ -30,6 +30,9 @@ jobs:
           email-receipt-processor.js emailUtils.js utils/*.js scripts/*.js docker/*.js
       - name: Unit tests
         run: npm test
+      - name: Webmail MCP stdio and HTTP tests
+        working-directory: mcp-webmail
+        run: npm ci && npm test
 
   database:
     # Fresh install AND upgrade from v1.0.0 against real MySQL: the two paths
@@ -66,3 +69,8 @@ jobs:
           DB_HOST: 127.0.0.1
           DB_USER: root
         run: test/db/access-test.sh
+      - name: Hosted MCP against the Owtranet API
+        working-directory: mcp-webmail
+        env:
+          OWTRANET_MCP_TEST_PORT: 3306
+        run: npm ci && npm run test:app
