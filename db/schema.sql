@@ -1256,6 +1256,46 @@ CREATE TABLE `system_settings` (
 /*!40101 SET character_set_client = @saved_cs_client */;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `tally_reports` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `user_id` int NOT NULL,
+  `day` date NOT NULL,
+  `minutes` int NOT NULL,
+  `deliverable_id` int DEFAULT NULL,
+  `submitted_at` datetime DEFAULT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `unique_user_day` (`user_id`,`day`),
+  KEY `idx_tally_reports_submitted` (`submitted_at`),
+  CONSTRAINT `tally_reports_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `tally_items` (
+  `id` int NOT NULL AUTO_INCREMENT,
+  `user_id` int NOT NULL,
+  `report_id` int DEFAULT NULL,
+  `item_key` varchar(191) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,
+  `kind` enum('commit','issue') NOT NULL,
+  `repo` varchar(150) NOT NULL,
+  `ref` varchar(64) NOT NULL,
+  `pull_request` int DEFAULT NULL,
+  `title` varchar(255) NOT NULL,
+  `occurred_at` datetime NOT NULL,
+  `minutes` int NOT NULL,
+  `created_at` datetime DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (`id`),
+  UNIQUE KEY `unique_item` (`item_key`),
+  KEY `user_id` (`user_id`),
+  KEY `report_id` (`report_id`),
+  KEY `idx_tally_items_occurred` (`occurred_at`),
+  CONSTRAINT `tally_items_ibfk_1` FOREIGN KEY (`user_id`) REFERENCES `users` (`id`) ON DELETE CASCADE,
+  CONSTRAINT `tally_items_ibfk_2` FOREIGN KEY (`report_id`) REFERENCES `tally_reports` (`id`) ON DELETE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
+/*!40101 SET character_set_client = @saved_cs_client */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
 CREATE TABLE `tags` (
   `id` int NOT NULL AUTO_INCREMENT,
   `name` varchar(50) NOT NULL,

@@ -158,6 +158,22 @@ module.exports = {
       error_file: './logs/mail-log-ingest-err.log',
       out_file: './logs/mail-log-ingest-out.log',
       time: true
+    },
+    {
+      // Tally: members' GitHub commits and issues -> one work report per
+      // member and day. Does nothing until TALLY_ENABLED=true (README "Tally").
+      // Needs server/migrations/add_tally.sql applied first.
+      name: 'owtranet-tally',
+      script: './server/cron/tally.js',
+      args: '--apply',
+      cron_restart: '20 */3 * * *', // every 3 hours
+      autorestart: false,
+      instances: 1,
+      exec_mode: 'fork',
+      max_memory_restart: '256M',
+      error_file: './logs/tally-err.log',
+      out_file: './logs/tally-out.log',
+      time: true
     }
   ]
 };

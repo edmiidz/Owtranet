@@ -7,6 +7,7 @@
 #      TWICE (migrations must be idempotent) → check-schema passes.
 #   3. Runs test/db/gate-check.js (email notification rules) on the upgraded DB.
 #   4. Runs test/db/external-id-check.js (work-report keys) on both DBs.
+#   5. Runs test/db/tally-check.js (Tally runs, crashes, late commits) on both DBs.
 #
 # Needs: mysql client, node with this repo's node_modules, git history for BASE_REF.
 # Env:   DB_HOST (127.0.0.1) DB_PORT (3306) DB_USER (root) DB_PASSWORD
@@ -62,6 +63,11 @@ echo
 echo "== 4. Work-report keys on the fresh and the upgraded database"
 DB_NAME=owt_test_fresh node test/db/external-id-check.js
 DB_NAME=owt_test_upgrade node test/db/external-id-check.js
+
+echo
+echo "== 5. Tally on the fresh and the upgraded database"
+DB_NAME=owt_test_fresh node test/db/tally-check.js
+DB_NAME=owt_test_upgrade node test/db/tally-check.js
 
 echo
 echo "✅ install + upgrade test passed"
