@@ -40,8 +40,8 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 - `server/migrations/add_deliverable_external_id.sql`: adds `deliverables.external_id`
   and `external_id_owner` with a unique index. Without it every
   `POST /api/v1/deliverables` fails.
-- `server/migrations/add_tally.sql`: creates `tally_reports` and `tally_items`, which
-  Tally (counting members' GitHub work, in progress) will use. Nothing reads them yet.
+- `server/migrations/add_tally.sql`: creates `tally_reports` and `tally_items`. Only
+  Tally (below) uses them.
 
 `deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
 `/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
@@ -49,7 +49,9 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 
 Optional new settings: `ELEVENLABS_EXTRA_AGENT_IDS` (voice agents to keep in sync with the
 intranet tools), `FIREBASE_ANDROID_APP_ID` / `FIREBASE_TESTER_GROUP` (Android tester
-distribution), `AGENT_COMMS_REVIEW_HANDLE` / `AGENT_COMMS_REVIEW_GROUPS` (comms review).
+distribution), `AGENT_COMMS_REVIEW_HANDLE` / `AGENT_COMMS_REVIEW_GROUPS` (comms review),
+`TALLY_*` (Tally). To use Tally, add the `owtranet-tally` entry from the new
+`ecosystem.config.js` to the server's own copy, which deploys never overwrite.
 Mobile fixes ship with the next app build.
 
 Webmail MCP users should update the Owtranet API and worker together. Run
@@ -63,6 +65,13 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 
 ### Added
 
+- **Tally: GitHub work becomes daily work reports.** Off by default. Every few hours it
+  reads the repos in `TALLY_REPOS` and submits one report per member and finished day
+  to the Investment Tracker, with the time, the value and a list of the commits and
+  issues. Nothing is counted twice: re-runs, squashed or rebased pull requests and
+  commits pushed late are handled. Try it first with `node server/cron/tally.js`,
+  which only prints the reports. **If you already count GitHub work another way, stop
+  that when Tally starts**, or work is credited twice. See README "Tally". (#101)
 - **Work reports are safe to send twice.** `POST /api/v1/deliverables` takes an
   optional `external_id`, the sender's own key for the report. Sending the same key
   again returns the existing report with `200` and `"duplicate": true` and changes

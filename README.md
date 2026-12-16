@@ -50,7 +50,7 @@ magic: to host a second organisation, deploy it again.
 | **Tasks** | Assignable tasks with priority, status, comments and an activity log |
 | **Members** | Invite-only sign-up (codes and links), profiles, avatars, GitHub avatar sync, roles (`admin`, `moderator`, `user`) |
 | **Agreements** | Every new member signs the active team agreement before getting in; optional quiz, confirmation checkboxes, and encrypted payroll fields for employment agreements |
-| **Money** | Expense ledger (receipts by upload, e-mail or API), investment tracker with risk multipliers, AI receipt/document analysis, payment tracking, exchange rates |
+| **Money** | Expense ledger (receipts by upload, e-mail or API), investment tracker with risk multipliers, optional daily work reports from GitHub ([Tally](#tally-github-work-reports)), AI receipt/document analysis, payment tracking, exchange rates |
 | **E-mail** | Company mailboxes on your own Postfix/Dovecot with built-in webmail and scheduled sends, or per member Microsoft 365 / Google Workspace |
 | **AI agents** | Tag `@assistant` in a thread, channel or DM and a Claude-powered teammate answers; optional ElevenLabs voice agent that can use the intranet through webhooks |
 | **Search** | Global search over posts, comments and members, plus Markdown docs swept in from GitHub repos |
@@ -218,8 +218,61 @@ for the full list. The main groups are:
   `node server/scripts/seedAiAgents.js` to create the `@assistant` agent.
 - **Voice agent**: `ELEVENLABS_*`, then run
   `node server/scripts/syncElevenLabsAgentTools.js`.
+- **Tally**: `TALLY_*`, see [below](#tally-github-work-reports).
 - **Payroll encryption**: `PAYROLL_ENCRYPTION_KEY` is required only if you use
   agreements that collect payroll details.
+
+## Tally: GitHub work reports
+
+Tally counts what members do on GitHub and submits it to the Investment Tracker
+as work reports, one per member and day, for an admin to review. It is **off by
+default**. It covers every active member with a GitHub username on their profile.
+
+**What counts**
+
+- Commits on the default branch and on pull requests, merged or not, and issues
+  created. A commit counts only if GitHub links its email address to an account.
+- Each piece of work counts once. The squash commit of a pull request whose own
+  commits were counted is skipped, and so are rebased copies. The same subject
+  committed to two repos within 10 minutes counts once.
+- A commit is worth 35 minutes and an issue 20. If the member's next activity
+  comes sooner, only the time in between counts, with a minimum of 5 minutes.
+- A day is reported once it has ended. Commits pushed after that go into the
+  member's next report, with only the minutes they add. Tally looks back 3 days.
+
+**Settings** (`.env`)
+
+| Setting | |
+|---|---|
+| `TALLY_ENABLED` | `true` to submit reports |
+| `TALLY_REPOS` | `owner/repo,owner/other`. Reviewers see the commit subjects |
+| `TALLY_START_DATE` | `YYYY-MM-DD`, required: nothing before it is credited |
+| `TALLY_GITHUB_TOKEN` | read access to contents, pull requests and issues of those repos. Default: `GITHUB_TOKEN` |
+| `TALLY_TIMEZONE` | decides when a day ends, e.g. `America/Toronto`. Default: `UTC` |
+| `TALLY_HOURLY_RATE` | in `BASE_CURRENCY`. Without it, an admin sets each report's value |
+| `TALLY_MINUTES_PER_COMMIT`, `TALLY_MINUTES_PER_ISSUE` | default 35 and 20 |
+
+**Turning it on**
+
+1. Fill in the settings, but leave `TALLY_ENABLED=false`.
+2. Print the reports it would submit. This writes nothing:
+   ```bash
+   node server/cron/tally.js                      # everyone
+   node server/cron/tally.js --member=octocat     # one member, by GitHub username or id
+   ```
+   To compare with another counter, set an earlier start date for this run only:
+   `TALLY_START_DATE=2026-11-01 node server/cron/tally.js`.
+3. **If something else already counts GitHub work, stop it**, and set
+   `TALLY_START_DATE` to the first day it didn't report. If both run, the same
+   work is credited twice.
+4. Set `TALLY_ENABLED=true` and start the worker:
+   `sudo pm2 start ecosystem.config.js --only owtranet-tally && sudo pm2 save`.
+
+If a repo can't be read, no new reports are made until it can be, or until you
+remove it from `TALLY_REPOS`, so that no report goes out with work missing.
+`--apply --since=YYYY-MM-DD` looks further back than 3 days, for example after
+adding a repo. Reports nobody reviews are approved after 6 weeks if the
+`owtranet-auto-approve` worker runs.
 
 ## Upgrading an existing instance
 
