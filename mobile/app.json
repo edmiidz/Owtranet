@@ -71,6 +71,9 @@
               "pathPrefix": "/tasks"
             },
             {
+              "pathPrefix": "/contributions"
+            },
+            {
               "pathPrefix": "/investment-tracker"
             },
             {

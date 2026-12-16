@@ -5,7 +5,7 @@ Use it to read and write the community from your own scripts, a chatbot, a voice
 agent, a browser extension or a nightly job. It covers **forum posts and
 comments** (create, read, update), the **member directory**, **tasks**, **direct
 messages**, **group chat channels**, member **activity** reports, **work reports**
-(Investment Tracker) and the expense **ledger**.
+(Contribution Tracker) and the expense **ledger**.
 
 To use the community from **Claude, ChatGPT or Claude Code**, you don't need
 this API at all. Connect the assistant to `https://<your community>/api/mcp`
@@ -590,12 +590,12 @@ mail server (webmail, phones, desktop clients) from mailboxes in
 `server/migrations/add_smtp_sent_log.sql` first). Without that table, only
 webmail and scheduled sends (`sent_emails`) are counted.
 
-## Work reports (Investment Tracker)
+## Work reports (Contribution Tracker)
 
 Owtranet doesn't measure anyone's work by itself: an instance has no work
 reports unless its owner wires them up. This endpoint is how. An integration
 (a nightly job, a GitHub hook, a time tracker) submits a report crediting a
-member, and it appears in the **Investment Tracker** for an admin to review and
+member, and it appears in the **Contribution Tracker** for an admin to review and
 approve like any other deliverable. The member-activity endpoint above is a
 convenient source: read what people did, value it however your community
 agrees, and submit one report per member.
@@ -672,7 +672,7 @@ Things to know when automating:
 
 - **Without an `external_id`, submissions are not de-duplicated.** Sending the
   same report twice creates two deliverables, and both can end up counted.
-- **Reports start pending and are reviewed in the Investment Tracker.** API
+- **Reports start pending and are reviewed in the Contribution Tracker.** API
   reports don't notify admins individually (a busy integration would flood
   them). Note that the default PM2 config runs `owtranet-auto-approve`
   (`server/cron/autoApproveDeliverables.js`), which **approves anything still

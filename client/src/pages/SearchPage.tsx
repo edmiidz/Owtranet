@@ -573,7 +573,7 @@ const SearchPage: React.FC = () => {
                     <div className="flex items-start justify-between">
                       <div className="flex-1">
                         <h3 className="font-medium text-gray-900 mb-2">
-                          <a href={`/investment-tracker/${investment.id}`} className="hover:text-blue-600 transition-colors">
+                          <a href={`/contributions/${investment.id}`} className="hover:text-blue-600 transition-colors">
                             {investment.title}
                           </a>
                         </h3>

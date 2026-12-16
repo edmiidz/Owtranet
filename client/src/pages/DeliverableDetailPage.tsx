@@ -123,9 +123,9 @@ const DeliverableDetailPage: React.FC = () => {
       }
 
       if (e.key === 'ArrowLeft' && prevId) {
-        navigate(`/investment-tracker/${prevId}`);
+        navigate(`/contributions/${prevId}`);
       } else if (e.key === 'ArrowRight' && nextId) {
-        navigate(`/investment-tracker/${nextId}`);
+        navigate(`/contributions/${nextId}`);
       }
     };
 
@@ -334,7 +334,7 @@ const DeliverableDetailPage: React.FC = () => {
       });
 
       if (response.ok) {
-        navigate('/investment-tracker');
+        navigate('/contributions');
       } else {
         const errorData = await response.json();
         setError(errorData.error || 'Failed to delete deliverable');
@@ -394,9 +394,9 @@ const DeliverableDetailPage: React.FC = () => {
         <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
         <h2 className="text-xl font-semibold text-gray-900 mb-2">Error Loading Deliverable</h2>
         <p className="text-gray-600 mb-4">{error}</p>
-        <Link to="/investment-tracker" className="btn btn-primary">
+        <Link to="/contributions" className="btn btn-primary">
           <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Investment Tracker
+          Back to Contribution Tracker
         </Link>
       </div>
     );
@@ -415,9 +415,9 @@ const DeliverableDetailPage: React.FC = () => {
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-4">
           <Link
-            to="/investment-tracker"
+            to="/contributions"
             className="text-gray-600 hover:text-gray-900 transition-colors"
-            title="Back to Investment Tracker"
+            title="Back to Contribution Tracker"
           >
             <ArrowLeft className="h-6 w-6" />
           </Link>
@@ -425,7 +425,7 @@ const DeliverableDetailPage: React.FC = () => {
           {/* Navigation buttons */}
           <div className="flex items-center space-x-2">
             <button
-              onClick={() => prevId && navigate(`/investment-tracker/${prevId}`)}
+              onClick={() => prevId && navigate(`/contributions/${prevId}`)}
               disabled={!prevId}
               className={`p-2 rounded-lg transition-colors ${
                 prevId
@@ -437,7 +437,7 @@ const DeliverableDetailPage: React.FC = () => {
               <ChevronLeft className="h-6 w-6" />
             </button>
             <button
-              onClick={() => nextId && navigate(`/investment-tracker/${nextId}`)}
+              onClick={() => nextId && navigate(`/contributions/${nextId}`)}
               disabled={!nextId}
               className={`p-2 rounded-lg transition-colors ${
                 nextId

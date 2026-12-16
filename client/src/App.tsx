@@ -1,5 +1,5 @@
 import React from 'react';
-import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter as Router, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { useAuthStore } from './stores/authStore';
 import { useBrandingStore } from './stores/brandingStore';
 import { usesSelfHostedMail } from './utils/emailProvider';
@@ -114,6 +114,13 @@ const WebmailRoute: React.FC<WebmailRouteProps> = ({ children }) => {
   return <>{children}</>;
 };
 
+// The Contribution Tracker used to be at /investment-tracker. Links in old emails,
+// posts and integrations still point there.
+const OldTrackerRedirect: React.FC = () => {
+  const { pathname, search, hash } = useLocation();
+  return <Navigate to={pathname.replace(/^\/investment-tracker/, '/contributions') + search + hash} replace />;
+};
+
 // Public Route Component (redirect to dashboard if authenticated)
 interface PublicRouteProps {
   children: React.ReactNode;
@@ -217,9 +224,10 @@ function App() {
           <Route path="tasks/create" element={<CreateTaskPage />} />
           <Route path="tasks/edit/:id" element={<EditTaskPage />} />
           <Route path="tasks/:id" element={<TaskDetailPage />} />
-          <Route path="investment-tracker" element={<InvestmentTrackerPage />} />
-          <Route path="investment-tracker/payments" element={<PaymentManagementPage />} />
-          <Route path="investment-tracker/:id" element={<DeliverableDetailPage />} />
+          <Route path="contributions" element={<InvestmentTrackerPage />} />
+          <Route path="contributions/payments" element={<PaymentManagementPage />} />
+          <Route path="contributions/:id" element={<DeliverableDetailPage />} />
+          <Route path="investment-tracker/*" element={<OldTrackerRedirect />} />
           <Route path="ledger" element={<LedgerPage />} />
           <Route path="ledger/:id" element={<LedgerDetailPage />} />
           <Route path="email-request" element={<EmailRequestPage />} />

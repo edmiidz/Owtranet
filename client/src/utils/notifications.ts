@@ -65,7 +65,7 @@ export function notificationHref(n: Notification): string | null {
     case 'investment_update':
     case 'payment_received':
     case 'payment_processed':
-      return '/investment-tracker';
+      return '/contributions';
 
     case 'ledger_pending':
     case 'ledger_created':

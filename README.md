@@ -29,7 +29,7 @@ docker compose up -d          # → http://localhost:3006
 
 **A self-hosted intranet for small teams and communities**: forum, direct
 messages, group chat, tasks, webmail, member agreements, an expense ledger and
-investment tracker, AI teammates, and a companion mobile app with a "corporate
+contribution tracker, AI teammates, and a companion mobile app with a "corporate
 radio" feed.
 
 One codebase serves any number of organisations. Each deployment is one
@@ -50,7 +50,7 @@ magic: to host a second organisation, deploy it again.
 | **Tasks** | Assignable tasks with priority, status, comments and an activity log |
 | **Members** | Invite-only sign-up (codes and links), profiles, avatars, GitHub avatar sync, roles (`admin`, `moderator`, `user`) |
 | **Agreements** | Every new member signs the active team agreement before getting in; optional quiz, confirmation checkboxes, and encrypted payroll fields for employment agreements |
-| **Money** | Expense ledger (receipts by upload, e-mail or API), investment tracker with risk multipliers, AI receipt/document analysis, payment tracking, exchange rates |
+| **Money** | Expense ledger (receipts by upload, e-mail or API), contribution tracker with risk multipliers, AI receipt/document analysis, payment tracking, exchange rates |
 | **E-mail** | Company mailboxes on your own Postfix/Dovecot with built-in webmail and scheduled sends, or per member Microsoft 365 / Google Workspace |
 | **AI agents** | Tag `@assistant` in a thread, channel or DM and a Claude-powered teammate answers; optional ElevenLabs voice agent that can use the intranet through webhooks |
 | **Search** | Global search over posts, comments and members, plus Markdown docs swept in from GitHub repos |

@@ -207,6 +207,11 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 
 ### Changes
 
+- **The Investment Tracker is now the Contribution Tracker**, because most of what it
+  records is work. Its address is `/contributions`; old `/investment-tracker` links
+  redirect there. Nothing changes for integrations or the database: API paths
+  (`/api/v1/deliverables`), tables and settings keep their names. The mobile app shows
+  the new name from its next build. (#99)
 - **API documentation rewritten** as docs/API.md (was docs/WEBHOOK_API.md, which
   now points to it): a quick start, the three kinds of token, what a token can see,
   errors and paging, and the ledger and image endpoints. `GET /api/v1/auth/verify`

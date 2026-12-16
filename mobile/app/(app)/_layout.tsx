@@ -61,7 +61,7 @@ export default function AppLayout() {
       <Stack.Screen name="ledger/index" options={{ title: 'Ledger' }} />
       <Stack.Screen name="ledger/new" options={{ title: 'New expense', presentation: 'modal' }} />
       <Stack.Screen name="ledger/[id]" options={{ title: 'Expense' }} />
-      <Stack.Screen name="investments/index" options={{ title: 'Investment tracker' }} />
+      <Stack.Screen name="investments/index" options={{ title: 'Contribution tracker' }} />
       <Stack.Screen name="investments/new" options={{ title: 'New deliverable', presentation: 'modal' }} />
       <Stack.Screen name="investments/[id]" options={{ title: 'Deliverable' }} />
       <Stack.Screen name="notifications" options={{ title: 'Notifications' }} />

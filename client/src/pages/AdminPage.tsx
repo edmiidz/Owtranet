@@ -934,7 +934,7 @@ const AdminPage: React.FC = () => {
     { id: 'users', label: 'Users', icon: Users },
     { id: 'emailrequests', label: 'Email Requests', icon: Mail },
     { id: 'company-emails', label: `${companyShortName} Emails`, icon: Mail },
-    { id: 'deliverables', label: 'Investment Tracker', icon: DollarSign },
+    { id: 'deliverables', label: 'Contribution Tracker', icon: DollarSign },
     { id: 'groups', label: 'Groups', icon: UserCheck },
     { id: 'quicklinks', label: 'Quick Links', icon: Link },
     { id: 'agreements', label: 'Agreements', icon: FileText },
@@ -2936,11 +2936,11 @@ const AdminPage: React.FC = () => {
           </div>
         )}
 
-        {/* Investment Tracker Tab */}
+        {/* Contribution Tracker Tab */}
         {activeTab === 'deliverables' && (
           <div className="space-y-6">
             <div className="card p-6">
-              <h2 className="text-xl font-semibold text-gray-900 mb-4">Investment Tracker - Deliverable Reviews</h2>
+              <h2 className="text-xl font-semibold text-gray-900 mb-4">Contribution Tracker - Deliverable Reviews</h2>
               
               {deliverables.length > 0 ? (
                 <div className="space-y-4">
@@ -3038,7 +3038,7 @@ const AdminPage: React.FC = () => {
                 <div className="text-center py-8">
                   <DollarSign className="h-12 w-12 text-gray-400 mx-auto mb-4" />
                   <p className="text-gray-600 text-lg">No deliverables to review</p>
-                  <p className="text-gray-500 text-sm">Investment tracker submissions will appear here for admin review.</p>
+                  <p className="text-gray-500 text-sm">Contribution tracker submissions will appear here for admin review.</p>
                 </div>
               )}
             </div>

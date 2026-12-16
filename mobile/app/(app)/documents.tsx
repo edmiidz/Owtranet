@@ -19,7 +19,7 @@ export default function DocumentsScreen() {
 
   return (
     <Screen refreshing={refreshing} onRefresh={refresh}>
-      <P muted style={{ marginBottom: 10 }}>Files shared on forum posts and investment-tracker deliverables. Attach a file to a new post to share it with the team.</P>
+      <P muted style={{ marginBottom: 10 }}>Files shared on forum posts and contribution tracker deliverables. Attach a file to a new post to share it with the team.</P>
       {loading ? <Loading /> : error ? <ErrorBox message={error} onRetry={reload} /> : data ? (
         <>
           <H2>Post attachments</H2>

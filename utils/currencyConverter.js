@@ -1,5 +1,5 @@
 /**
- * Currency conversion utilities for the investment tracker
+ * Currency conversion utilities for the contribution tracker
  * Uses fixed exchange rates for now, but can be extended to use live rates
  */
 
@@ -73,7 +73,7 @@ function formatCurrency(amount, currency = 'USD') {
 }
 
 /**
- * Get available currencies for the investment tracker
+ * Get available currencies for the contribution tracker
  * @returns {Array} Array of currency objects
  */
 function getAvailableCurrencies() {

@@ -1,5 +1,5 @@
 /**
- * Submitting a work report to the Investment Tracker (`deliverables`).
+ * Submitting a work report to the Contribution Tracker (`deliverables`).
  *
  * The one code path for automated submissions: POST /api/v1/deliverables uses
  * it, and a job running on the server should call submitDeliverable() too

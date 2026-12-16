@@ -309,9 +309,9 @@ const PaymentManagementPage: React.FC = () => {
         <AlertCircle className="h-12 w-12 text-red-500 mx-auto mb-4" />
         <h2 className="text-xl font-semibold text-gray-900 mb-2">Access Denied</h2>
         <p className="text-gray-600 mb-4">Admin access required for payment management</p>
-        <Link to="/investment-tracker" className="btn btn-primary">
+        <Link to="/contributions" className="btn btn-primary">
           <ArrowLeft className="h-4 w-4 mr-2" />
-          Back to Investment Tracker
+          Back to Contribution Tracker
         </Link>
       </div>
     );
@@ -323,7 +323,7 @@ const PaymentManagementPage: React.FC = () => {
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-4">
           <Link
-            to="/investment-tracker"
+            to="/contributions"
             className="text-gray-600 hover:text-gray-900 transition-colors"
           >
             <ArrowLeft className="h-6 w-6" />
