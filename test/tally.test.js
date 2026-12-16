@@ -1,7 +1,7 @@
 const test = require('node:test');
 const assert = require('node:assert');
 const { marked } = require('marked');
-const { dayOf, dayWindow, countableItems, creditMinutes, tallyDays, buildReport } = require('../server/lib/tally');
+const { dayOf, dayWindow, countableItems, creditMinutes, tallyDays, planReports, buildReport } = require('../server/lib/tally');
 
 let count = 0;
 const at = time => (time.includes('T') ? time : `2026-12-01T${time}:00Z`);
@@ -100,6 +100,56 @@ test('a PR merged or rebased rather than squashed is not counted twice', () => {
   const rebased = commit('09:00', 'Tidy up (#7)');
   assert.deepStrictEqual(countableItems([merged, inPr], options).map(i => i.ref), [inPr.ref]);
   assert.deepStrictEqual(countableItems([rebased, inPr], options).map(i => i.ref), [inPr.ref]);
+});
+
+test('a force-pushed PR (new SHA, same subject and author date) is not counted twice', () => {
+  const original = commit('09:00', 'Add search', { pullRequest: 7 });
+  const rebased = commit('09:00', 'Add search', { pullRequest: 7 });
+  assert.strictEqual(countableItems([original, rebased]).length, 1);
+  assert.deepStrictEqual(countableItems([rebased], { counted: [{ ...original, minutes: 35 }] }), []);
+});
+
+// ---- earlier runs
+
+test('what earlier runs counted is not returned, and neither are its copies', () => {
+  const counted = [{ ...commit('09:05', 'Fix login'), minutes: 35 }];
+  const earlierCopy = commit('09:00', 'Fix login', { repo: 'example/api' });
+  const fresh = commit('11:00', 'New');
+  assert.deepStrictEqual(titles(countableItems([{ ...counted[0] }, earlierCopy, fresh], { counted })), ['New']);
+});
+
+test('late items get only the minutes they add to the day', () => {
+  const day = (countedItems, late) => tallyDays(late, { ...UTC, counted: countedItems })[0].items.map(i => i.minutes);
+  const nine = { ...commit('09:00', 'a'), minutes: 35 };
+  assert.deepStrictEqual(day([nine], [commit('09:10', 'b')]), [10]);
+  assert.deepStrictEqual(day([nine], [commit('09:02', 'b'), commit('09:03', 'c')]), [0, 10]); // day: 5 + 5 + 35 = 45
+  assert.deepStrictEqual(day([nine], [commit('12:00', 'b')]), [35]);
+  assert.deepStrictEqual(day([nine], [commit('08:50', 'b')]), [10]);
+});
+
+test('planReports: late work joins yesterday\'s report, or waits if that was sent', () => {
+  const late = commit('2026-12-03T09:00:00Z', 'late');
+  const own = commit('2026-12-04T09:00:00Z', 'own');
+  const reportedDays = new Set(['2026-12-03']);
+  const plan = options => {
+    const p = planReports([late, own], { ...UTC, ...options });
+    return [p.reports.map(r => [r.day, r.minutes, ...titles(r.items)]), titles(p.waiting)];
+  };
+  assert.deepStrictEqual(plan({}), [[['2026-12-03', 35, 'late'], ['2026-12-04', 35, 'own']], []]);
+  assert.deepStrictEqual(plan({ reportedDays }), [[['2026-12-04', 70, 'late', 'own']], []]);
+  reportedDays.add('2026-12-04');
+  assert.deepStrictEqual(plan({ reportedDays }), [[], ['late', 'own']]);
+});
+
+test('planReports: late work gets a report of its own if yesterday was quiet, unless it adds no time', () => {
+  const reportedDays = new Set(['2026-12-01']);
+  const nine = { ...commit('09:00', 'a'), minutes: 35 };
+  const plan = item => planReports([item], { ...UTC, reportedDays, counted: [nine, { ...commit('09:07', 'z'), minutes: 35 }] });
+  const p = plan(commit('15:00', 'late'));
+  assert.deepStrictEqual(p.reports.map(r => [r.day, r.minutes]), [['2026-12-04', 35]]);
+  assert.match(buildReport(p.reports[0], { timezone: 'UTC' }).content, /^- 2026-12-01 15:00 .* late — 35 min \(added late\)$/m);
+  const none = plan(commit('09:01', 'adds nothing'));
+  assert.deepStrictEqual([none.reports, titles(none.waiting)], [[], ['adds nothing']]);
 });
 
 // ---- days

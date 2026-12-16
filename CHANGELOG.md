@@ -40,6 +40,8 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
 - `server/migrations/add_deliverable_external_id.sql`: adds `deliverables.external_id`
   and `external_id_owner` with a unique index. Without it every
   `POST /api/v1/deliverables` fails.
+- `server/migrations/add_tally.sql`: creates `tally_reports` and `tally_items`, which
+  Tally (counting members' GitHub work, in progress) will use. Nothing reads them yet.
 
 `deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
 `/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
