@@ -593,7 +593,9 @@ webmail and scheduled sends (`sent_emails`) are counted.
 ## Work reports (Investment Tracker)
 
 Owtranet doesn't measure anyone's work by itself: an instance has no work
-reports unless its owner wires them up. This endpoint is how. An integration
+reports unless its owner wires them up. For GitHub commits and issues, turn on
+[Tally](../README.md#tally-github-work-reports), which is built in and off by
+default. For anything else, this endpoint is how. An integration
 (a nightly job, a GitHub hook, a time tracker) submits a report crediting a
 member, and it appears in the **Investment Tracker** for an admin to review and
 approve like any other deliverable. The member-activity endpoint above is a

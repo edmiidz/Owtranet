@@ -161,6 +161,24 @@ const quiet = { log() {}, error() {} };
       await Promise.all(Array.from({ length: 5 }, () => run(DEC2)));
       assert.deepStrictEqual(await summary(), ['ben 2026-12-01 35']);
     });
+
+    await check('--member and --since: only that member, further back, without hiding anything from normal runs', async () => {
+      await run(DEC2);
+      await run('2026-12-10T12:00:00Z');
+      commit('ben', '2026-12-03T15:00:00Z', 'old, repo added later');
+      commit('Ann-Dev', '2026-12-09T15:00:00Z', 'ann yesterday');
+      const now = '2026-12-10T12:00:00Z';
+      await run(now, { member: 'BEN' });
+      assert.deepStrictEqual(await summary(), [], 'older than 3 days');
+      await run(now, { member: 'BEN', since: '2026-12-02' });
+      assert.deepStrictEqual(await summary(), ['ben 2026-12-03 35']);
+      await run('2026-12-20T12:00:00Z', { member: String(BEN) });
+      commit('Ann-Dev', '2026-12-12T15:00:00Z', 'ann later');
+      await run('2026-12-20T12:00:00Z');
+      assert.deepStrictEqual(await summary(), ['ben 2026-12-03 35', 'ann 2026-12-12 35'], 'the partial run did not move progress');
+      await assert.rejects(run(now, { member: 'nobody' }), /No active member/);
+      await assert.rejects(run(now, { since: '2026-11-01' }), /before the start date/);
+    });
   } finally {
     await reset();
     await db.query('DELETE FROM users WHERE id IN (?)', [[ANN, BEN]]);

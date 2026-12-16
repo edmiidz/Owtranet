@@ -47,6 +47,15 @@ async function loadMembers(db, log) {
   return members;
 }
 
+/** A member's id, from an id or GitHub username. */
+function findMember(members, member) {
+  const wanted = String(member).trim().replace(/^@/, '').toLowerCase();
+  for (const [login, id] of members) {
+    if (login === wanted || String(id) === wanted) return id;
+  }
+  throw new Error(`No active member with a GitHub username matches "${member}"`);
+}
+
 // Dates go in and out as UTC text, so the pool's time zone setting can't shift them.
 const ITEM_COLUMNS = `id, user_id AS userId, report_id AS reportId, kind, repo, ref, pull_request AS pullRequest,
   title, minutes, DATE_FORMAT(occurred_at, '%Y-%m-%dT%H:%i:%sZ') AS at`;
@@ -118,20 +127,21 @@ async function submitSaved(db, deps, config, log) {
   return outcome;
 }
 
-async function planAll({ db, octokit, config, now, log }) {
+async function planAll({ db, octokit, config, now, log, member, since: rescanFrom }) {
   const { repos, timezone, startDate, minutesPerCommit, minutesPerIssue } = config;
   const today = dayOf(now, timezone);
   const yesterday = addDays(today, -1);
-  if (startDate > yesterday) return { plans: [], yesterday: null };
+  if ((rescanFrom || startDate) > yesterday) return { plans: [], yesterday: null };
 
   const [[progress]] = await db.execute('SELECT setting_value AS day FROM system_settings WHERE setting_key = ?', [PROGRESS_KEY]);
-  const firstDay = progress
+  const firstDay = rescanFrom || (progress
     ? maxDay(startDate, minDay(addDays(progress.day, 1), addDays(today, -RESCAN_DAYS)))
-    : startDate;
+    : startDate);
   // A little earlier, to recognise copies of a commit made just before midnight
   const since = new Date(dayWindow(firstDay, timezone).start - CROSS_REPO_WINDOW_MS);
 
   const members = await loadMembers(db, log);
+  const only = member === undefined ? null : findMember(members, member);
   const fetched = (await fetchActivity(octokit, repos, since))
     .filter(i => members.has(i.login) && dayOf(i.at, timezone) < today);
 
@@ -150,6 +160,7 @@ async function planAll({ db, octokit, config, now, log }) {
 
   const plans = [];
   for (const [login, userId] of members) {
+    if (only && userId !== only) continue;
     const counted = stored.filter(i => i.userId === userId);
     const plan = planReports(
       // An item counted for someone else stays theirs if a GitHub username changes hands
@@ -160,9 +171,10 @@ async function planAll({ db, octokit, config, now, log }) {
         reportedDays: new Set(reportRows.filter(r => r.userId === userId).map(r => r.day))
       }
     );
-    if (plan.reports.length || plan.waiting.length) plans.push({ userId, ...plan });
+    if (plan.reports.length || plan.waiting.length) plans.push({ userId, login, ...plan });
   }
-  return { plans, yesterday };
+  // Progress stands for every member and every day up to it, so a partial run can't move it
+  return { plans, yesterday: only || rescanFrom ? null : yesterday };
 }
 
 /**
@@ -180,19 +192,24 @@ async function planAll({ db, octokit, config, now, log }) {
  * @param {number} [o.config.minutesPerIssue]
  * @param {Date} [o.now]
  * @param {boolean} [o.dryRun] write and submit nothing, return the reports
+ * @param {string|number} [o.member] id or GitHub username: work out only this member's reports
+ * @param {string} [o.since] YYYY-MM-DD: look back this far for work not counted yet
  * @returns {Promise<{submitted: number, failed: number, skipped?: boolean, reports?: object[]}>}
  */
-async function runTally({ db, octokit, deps, config, now = new Date(), dryRun = false, log = console }) {
+async function runTally({ db, octokit, deps, config, now = new Date(), dryRun = false, member, since, log = console }) {
   if (!config.repos?.length) throw new Error('Tally needs at least one repo');
   if (!/^\d{4}-\d{2}-\d{2}$/.test(config.startDate || '')) throw new Error('Tally needs a start date (YYYY-MM-DD)');
+  if (since !== undefined && !/^\d{4}-\d{2}-\d{2}$/.test(since)) throw new Error('since must be a day (YYYY-MM-DD)');
+  if (since < config.startDate) throw new Error(`since can't be before the start date (${config.startDate}): nothing before it is credited`);
+  const planning = { db, octokit, config, now, log, member, since };
 
   if (dryRun) {
-    const { plans } = await planAll({ db, octokit, config, now, log });
+    const { plans } = await planAll(planning);
     return {
       submitted: 0,
       failed: 0,
       reports: plans.flatMap(p => p.reports.map(r => ({
-        userId: p.userId, minutes: r.minutes,
+        userId: p.userId, login: p.login, minutes: r.minutes,
         ...buildReport(r, { timezone: config.timezone, hourlyRate: config.hourlyRate, currency: deps.baseCurrency })
       })))
     };
@@ -208,7 +225,7 @@ async function runTally({ db, octokit, deps, config, now = new Date(), dryRun = 
     }
     let planError;
     try {
-      const { plans, yesterday } = await planAll({ db, octokit, config, now, log });
+      const { plans, yesterday } = await planAll(planning);
       for (const { userId, ...plan } of plans) await savePlan(db, userId, plan);
       if (yesterday) {
         await db.execute(
