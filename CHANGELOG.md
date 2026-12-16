@@ -37,6 +37,9 @@ names them, `./deploy.sh` runs that check for you, and both are safe to re-run.
   pages; without it creating an invite or signing an assigned agreement fails.
 - `server/migrations/add_user_alternate_emails.sql`: creates `user_alternate_emails`.
   Without it sign-in works as before and the admin page just can't add alternate emails.
+- `server/migrations/add_deliverable_external_id.sql`: adds `deliverables.external_id`
+  and `external_id_owner` with a unique index. Without it every
+  `POST /api/v1/deliverables` fails.
 
 `deploy.sh` now also ships `content/` (default articles). If your reverse proxy serves
 `/.well-known/` from disk, send `/.well-known/oauth-*` to the Node server
@@ -58,6 +61,12 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 
 ### Added
 
+- **Work reports are safe to send twice.** `POST /api/v1/deliverables` takes an
+  optional `external_id`, the sender's own key for the report. Sending the same key
+  again returns the existing report with `200` and `"duplicate": true` and changes
+  nothing, so a retry after a timeout or a re-run no longer double-counts. Keys belong
+  to the token's owner, so they survive replacing the token. Reports without a key work
+  as before. Every automated sender should set one: docs/API.md "Safe retries". (#100)
 - **Alternate sign-in emails.** Admin → Users has an **Also signs in with** field on
   each member: add another address (a second personal or work email) and the member can
   sign in with it — password, email link or password reset — into the same account.
