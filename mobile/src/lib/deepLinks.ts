@@ -24,7 +24,8 @@ export function hrefForWebPath(pathname: string): string | null {
       if (b === 'create') return '/tasks/new';
       if (b === 'edit' && c) return `/tasks/${seg(c)}`;
       return /^\d+$/.test(b) ? `/tasks/${b}` : null;
-    case 'investment-tracker':
+    case 'contributions':
+    case 'investment-tracker': // its address before the rename; old links still use it
       if (!b) return '/investments';
       return /^\d+$/.test(b) ? `/investments/${b}` : null;
     case 'ledger':

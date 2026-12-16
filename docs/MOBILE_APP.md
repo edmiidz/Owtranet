@@ -184,7 +184,7 @@ npx expo run:android
 - Tabs: **Home** (badges, radio teaser, action items, latest posts), **Forum** (Q&A: list,
   search, sort, post detail, replies, votes, attachments, visibility), **Radio** (player,
   playlist, settings), **Messages** (DMs + group chat), **More** (members, documents,
-  agreements/e-sign incl. payroll fields, expenses/ledger with receipt OCR, investment
+  agreements/e-sign incl. payroll fields, expenses/ledger with receipt OCR, contribution
   tracker, notifications, profile, quick share, search).
 - **Quick share** (`/share`, deep link `intranet://share?url=&title=&text=`) is the mobile
   equivalent of the Chrome post-creator extension: clipboard URL → forum post tagged

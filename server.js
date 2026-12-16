@@ -84,7 +84,7 @@ const MAIL_SYSTEM_ADDRESS = process.env.MAIL_SYSTEM_ADDRESS || `system@${COMPANY
 const MAIL_NOREPLY_ADDRESS = (process.env.MAIL_NOREPLY_ADDRESS || '').trim();
 const MAIL_USER_SUFFIX = process.env.MAIL_USER_SUFFIX || 'intranet';
 
-// Base/reporting currency for money views (ledger, investment tracker, dashboards).
+// Base/reporting currency for money views (ledger, contribution tracker, dashboards).
 // Defaults to USD; set
 // BASE_CURRENCY=CAD in the instance .env to make CAD the stored/displayed base.
 const BASE_CURRENCY = (process.env.BASE_CURRENCY || 'USD').toUpperCase();
@@ -185,7 +185,10 @@ const oauthStore = oauthConnector.createOAuthStore({ getDb: () => db, audit });
 // rather than client/dist because express.static ignores dot-directories. Only
 // paths the app has a screen for are claimed — keep in step with
 // mobile/src/lib/deepLinks.ts. Everything else (login, admin, uploads, /api,
-// /mcp) stays in the browser.
+// /mcp) stays in the browser. /contributions (the Contribution Tracker's address,
+// formerly /investment-tracker) is not claimed yet: app versions that don't know it
+// would open their home screen. Add it, and use it in the links the server sends, once
+// a release with it in deepLinks.ts is out.
 const MOBILE_LINK_PATHS = ['/dashboard', '/forum', '/forum/*', '/tasks', '/tasks/*', '/investment-tracker', '/investment-tracker/*',
   '/ledger', '/ledger/*', '/profile/*', '/search', '/messages', '/group-chat', '/group-chat/*'];
 app.get('/.well-known/apple-app-site-association', (req, res) => {
@@ -1675,7 +1678,7 @@ What is ${SITE_NAME}?
 • Team collaboration and knowledge sharing platform
 • Internal forum for questions and discussions
 • Email management and administrative tools
-• Investment tracking and deliverables management
+• Contribution tracking and deliverables management
 
 Click the link above to create your account and get started.
 
@@ -1707,7 +1710,7 @@ ${SITE_TEAM}
               <li>Team collaboration and knowledge sharing platform</li>
               <li>Internal forum for questions and discussions</li>
               <li>Email management and administrative tools</li>
-              <li>Investment tracking and deliverables management</li>
+              <li>Contribution tracking and deliverables management</li>
             </ul>
             
             <p style="text-align: center; margin: 30px 0;">
@@ -2260,7 +2263,7 @@ ${SITE_TEAM}`;
           <li>Sign the team member agreement</li>
           <li>Access forum discussions</li>
           <li>Request your @${COMPANY_EMAIL_DOMAIN} email address</li>
-          <li>Track investments and deliverables</li>
+          <li>Track contributions and deliverables</li>
           <li>Collaborate with the team</li>
         </ul>
         
@@ -5452,7 +5455,7 @@ app.post('/api/group-chat/:groupId/messages/:messageId/like', authenticateToken,
   }
 });
 
-// ===================== INVESTMENT TRACKER ENDPOINTS =====================
+// ===================== CONTRIBUTION TRACKER ENDPOINTS =====================
 
 // Create deliverable
 app.post('/api/deliverables', authenticateToken, [
@@ -8810,7 +8813,7 @@ app.post('/api/v1/deliverables', authenticateApiToken, [
 
     // No admin DM per API submission: automated integrations can post dozens a
     // day and each DM became a phone push. Admins review them in the
-    // Investment Tracker instead.
+    // Contribution Tracker instead.
 
     // Log the API usage
     console.log(`API Deliverable created: "${title}" for $${amount || 'TBD'} via ${req.apiToken.name}`);

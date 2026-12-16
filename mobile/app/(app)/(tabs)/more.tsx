@@ -48,7 +48,7 @@ export default function MoreScreen() {
         <Row icon="folder-open-outline" title="Documents" subtitle="Files shared on posts and deliverables" onPress={() => router.push('/documents')} />
         <Row icon="document-text-outline" title="Agreements" subtitle="E-sign and review" right={<Badge value={b.pending_agreements} />} onPress={() => router.push('/agreements')} />
         <Row icon="receipt-outline" title="Expenses (Ledger)" subtitle="Receipts and reimbursements" onPress={() => router.push('/ledger')} />
-        <Row icon="trending-up-outline" title="Investment tracker" subtitle="Deliverables and sweat equity" onPress={() => router.push('/investments')} />
+        <Row icon="trending-up-outline" title="Contribution tracker" subtitle="Deliverables and sweat equity" onPress={() => router.push('/investments')} />
         <Row icon="share-social-outline" title="Quick share" subtitle="Post a link from your clipboard" onPress={() => router.push('/share')} />
       </Card>
 

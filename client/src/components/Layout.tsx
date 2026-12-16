@@ -217,7 +217,7 @@ const Layout: React.FC = () => {
     { name: 'Tasks', href: '/tasks', icon: CheckSquare },
     { name: 'Messages', href: '/messages', icon: MessageCircle, badge: counts.unread_messages },
     { name: 'Group Chat', href: '/group-chat', icon: Users, badge: counts.unread_group_messages },
-    { name: 'Investment Tracker', href: '/investment-tracker', icon: DollarSign },
+    { name: 'Contribution Tracker', href: '/contributions', icon: DollarSign },
     { name: 'Ledger', href: '/ledger', icon: Receipt },
     { name: 'Email Request', href: '/email-request', icon: Mail },
     { name: 'Search', href: '/search', icon: Search },

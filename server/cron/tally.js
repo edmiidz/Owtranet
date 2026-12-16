@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Tally: members' GitHub commits and issues → one work report per member and
- * day in the Investment Tracker. Settings and rules: README "Tally".
+ * day in the Contribution Tracker. Settings and rules: README "Tally".
  *
  * One pass per start; PM2 starts it every few hours (owtranet-tally).
  *

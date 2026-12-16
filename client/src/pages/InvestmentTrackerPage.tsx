@@ -289,7 +289,7 @@ const InvestmentTrackerPage: React.FC = () => {
       }
     } catch (err) {
       console.error('Failed to load data:', err);
-      setError('Failed to load investment tracker data');
+      setError('Failed to load contribution tracker data');
     } finally {
       setIsLoading(false);
     }
@@ -459,13 +459,13 @@ const InvestmentTrackerPage: React.FC = () => {
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-3xl font-bold text-gray-900">Investment Tracker</h1>
+          <h1 className="text-3xl font-bold text-gray-900">Contribution Tracker</h1>
           <p className="text-gray-600">Submit and track deliverables, expenses, and business contributions</p>
         </div>
         <div className="flex space-x-2">
           {currentUser?.role === 'admin' && (
             <Link
-              to="/investment-tracker/payments"
+              to="/contributions/payments"
               className="btn btn-secondary"
             >
               <DollarSign className="h-4 w-4 mr-2" />
@@ -1141,7 +1141,7 @@ const InvestmentTrackerPage: React.FC = () => {
               <div
                 key={deliverable.id}
                 className="border border-gray-200 rounded-lg p-4 cursor-pointer hover:bg-gray-50 transition-colors"
-                onClick={() => navigate(`/investment-tracker/${deliverable.id}`)}
+                onClick={() => navigate(`/contributions/${deliverable.id}`)}
               >
                 <div className="flex items-start justify-between">
                   <div className="flex-1">
@@ -1188,7 +1188,7 @@ const InvestmentTrackerPage: React.FC = () => {
                       </div>
 
                       <Link
-                        to={`/investment-tracker/${deliverable.id}`}
+                        to={`/contributions/${deliverable.id}`}
                         className="text-blue-600 hover:text-blue-800 text-sm font-medium"
                         onClick={(e) => e.stopPropagation()}
                       >
@@ -1210,7 +1210,7 @@ const InvestmentTrackerPage: React.FC = () => {
               <div
                 key={payment.id}
                 className="border border-gray-200 rounded-lg p-4 cursor-pointer hover:bg-gray-50 transition-colors"
-                onClick={() => navigate(`/investment-tracker/${payment.id}`)}
+                onClick={() => navigate(`/contributions/${payment.id}`)}
               >
                 <div className="flex items-start justify-between">
                   <div className="flex-1">
@@ -1241,7 +1241,7 @@ const InvestmentTrackerPage: React.FC = () => {
                       </div>
 
                       <Link
-                        to={`/investment-tracker/${payment.id}`}
+                        to={`/contributions/${payment.id}`}
                         className="text-blue-600 hover:text-blue-800 text-sm font-medium"
                         onClick={(e) => e.stopPropagation()}
                       >

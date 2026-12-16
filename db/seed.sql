@@ -7,7 +7,7 @@
 --     account DMs from user 1 and uses it as the fallback owner of API-created
 --     records, so it must exist and must be id 1. It cannot sign in (the
 --     password is not a bcrypt hash) and role 'system' keeps it out of member lists.
---   * investment tracker risk multipliers (edit in Admin → Investment Settings)
+--   * contribution tracker risk multipliers (edit in Admin → Investment Settings)
 --   * a public #General group-chat channel
 --
 -- Re-running this import preserves existing users, settings and groups.
