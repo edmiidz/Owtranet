@@ -33,6 +33,7 @@ const oauthConnector = require('./server/lib/oauthConnector'); // Connect to you
 const defaultArticles = require('./server/lib/defaultArticles'); // content/articles/*.md in every instance
 const postRevisions = require('./server/lib/postRevisions'); // post version history
 const { postSort, activityKind } = require('./server/lib/postSort'); // forum / News Stream sort orders
+const { submitDeliverable, normalizeExternalId } = require('./server/lib/deliverables'); // work reports, safe to retry
 require('dotenv').config();
 
 if (!process.env.JWT_SECRET) {
@@ -8865,7 +8866,8 @@ app.post('/api/v1/deliverables', authenticateApiToken, [
   body('deliverable_date').optional().isDate(),
   body('tags').optional().isArray(),
   body('category').optional().isIn(['expense', 'customer', 'referral', 'contribution', 'other']),
-  body('investment_category').optional().isIn(['cash', 'sweat_equity', 'property', 'referral'])
+  body('investment_category').optional().isIn(['cash', 'sweat_equity', 'property', 'referral']),
+  body('external_id').custom(value => { normalizeExternalId(value); return true; })
 ], async (req, res) => {
   const errors = validationResult(req);
   if (!errors.isEmpty()) {
@@ -8885,7 +8887,8 @@ app.post('/api/v1/deliverables', authenticateApiToken, [
       deliverable_date,
       tags = [],
       category = 'contribution',
-      investment_category = 'cash'
+      investment_category = 'cash',
+      external_id
     } = req.body;
 
     // Find nominee user by email or github username
@@ -8909,60 +8912,41 @@ app.post('/api/v1/deliverables', authenticateApiToken, [
       }
     }
 
-    // Get risk multiplier from database based on investment category
-    const [multiplierSettings] = await db.execute(
-      `SELECT setting_value FROM investment_settings WHERE setting_key = ?`,
-      [`multiplier_${investment_category}`]
-    );
-    const riskMultiplier = multiplierSettings.length > 0
-      ? parseFloat(multiplierSettings[0].setting_value)
-      : (investment_category === 'sweat_equity' ? 2.0 :
-         investment_category === 'cash' ? 2.8 : 1.0);
-
-    // Process content (markdown to HTML)
-    const contentHtml = markdownToHtml(content);
-
-    // Determine status
-    const status = amount ? 'pending' : 'pending_review';
-
-    // Create deliverable
-    const [result] = await db.execute(
-      `INSERT INTO deliverables
-       (user_id, nominee_user_id, title, content, content_html, amount, current_proposed_amount,
-        original_amount, original_currency, exchange_rate, risk_multiplier, investment_category,
-        deliverable_date, status, type, is_draft)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [1, nomineeUserId, title, content, contentHtml, amount || null, amount || null,
-       amount || null, BASE_CURRENCY, 1.0, riskMultiplier, investment_category,
-       deliverable_date || new Date().toISOString().split('T')[0], status, category, false]
-    );
-    
-    const deliverableId = result.insertId;
-    
-    // Add API tag and provided tags
-    const allTags = ['api-generated', ...tags];
-    
-    for (const tagName of allTags) {
-      const tagSlug = generateSlug(tagName);
-      
-      await db.execute(
-        'INSERT IGNORE INTO tags (name, slug) VALUES (?, ?)',
-        [tagName, tagSlug]
-      );
-      
-      const [tagRows] = await db.execute(
-        'SELECT id FROM tags WHERE slug = ?',
-        [tagSlug]
-      );
-      
-      if (tagRows.length > 0) {
-        await db.execute(
-          'INSERT INTO deliverable_tags (deliverable_id, tag_id) VALUES (?, ?)',
-          [deliverableId, tagRows[0].id]
-        );
+    const { duplicate, deliverable } = await submitDeliverable(
+      { db, markdownToHtml, slugify: generateSlug, baseCurrency: BASE_CURRENCY },
+      {
+        title,
+        content,
+        amount,
+        nomineeUserId,
+        date: deliverable_date,
+        tags: ['api-generated', ...tags],
+        category,
+        investmentCategory: investment_category,
+        externalId: external_id,
+        // The token's owner, not the token (which gets regenerated) or the acting user
+        externalIdOwner: req.tokenOwner.userId
       }
+    );
+    const data = {
+      deliverableId: deliverable.id,
+      title: deliverable.title,
+      amount: deliverable.amount,
+      status: deliverable.status,
+      category: deliverable.category,
+      nominee_user_id: deliverable.nominee_user_id
+    };
+
+    if (duplicate) {
+      console.log(`API Deliverable ${deliverable.id} already submitted, resent via ${req.apiToken.name}`);
+      return res.json({
+        success: true,
+        duplicate: true,
+        message: 'Already submitted: this external_id belongs to an existing deliverable',
+        data
+      });
     }
-    
+
     // No admin DM per API submission: automated integrations can post dozens a
     // day and each DM became a phone push. Admins review them in the
     // Investment Tracker instead.
@@ -8973,15 +8957,7 @@ app.post('/api/v1/deliverables', authenticateApiToken, [
     res.status(201).json({
       success: true,
       message: 'Deliverable submitted successfully',
-      data: {
-        deliverableId,
-        title,
-        amount: amount || null,
-        status,
-        category,
-        nominee_user_id: nomineeUserId,
-        created_via: req.apiToken.name
-      }
+      data: { ...data, created_via: req.apiToken.name }
     });
   } catch (error) {
     console.error('API create deliverable error:', error);

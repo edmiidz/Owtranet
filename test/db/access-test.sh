@@ -5,6 +5,8 @@
 # every visibility, then checks that member and post reads need a signed-in
 # user, and that a post is only returned to the members allowed to see it
 # (the same rule as the forum: server/lib/postVisibility.js, plus co-editors).
+# Also checks that resending a work report with the same external_id creates
+# nothing, including with a regenerated API token.
 #
 # Needs: mysql client, node with this repo's node_modules, curl.
 # Env:   DB_HOST (127.0.0.1) DB_PORT (3306) DB_USER (root) DB_PASSWORD
@@ -107,6 +109,49 @@ expect "quick links, signed in"         200 /api/quicklinks "$OTHER"
 expect "GitHub issues, signed out"      401 /api/github/issues/author
 expect "GitHub issues, signed in"       200 /api/github/issues/author "$OTHER"
 expect "branding stays public"          200 /api/config/branding
+
+echo "== Work reports: external_id"
+new_token() { # new_token <jwt>: make (or regenerate) that member's personal API token
+  curl -s -X POST -H "Authorization: Bearer $1" "http://127.0.0.1:$PORT/api/user/generate-token" |
+    node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).token'
+}
+REPORT_ID=
+report() { # report <label> <status> <duplicate: true|undefined> <api token> <external_id as JSON, or "">
+  local got key=
+  [ -n "$5" ] && key=",\"external_id\":$5"
+  got=$(curl -s -o "$WORK/body" -w '%{http_code}' -X POST -H "Authorization: Bearer $4" \
+    -H 'Content-Type: application/json' "http://127.0.0.1:$PORT/api/v1/deliverables" \
+    -d "{\"title\":\"Daily report\",\"content\":\"What was done today\",\"amount\":10$key}")
+  got="$got $(node -pe 'const b = JSON.parse(require("fs").readFileSync(0, "utf8")); b.duplicate + " " + (b.data || {}).deliverableId' < "$WORK/body")"
+  REPORT_ID=${got##* }
+  if [ "${got% *}" = "$2 $3" ]; then
+    pass=$((pass + 1)); echo "ok    $1 ($got)"
+  else
+    fail=$((fail + 1)); echo "FAIL  $1: expected $2 $3, got $got: $(head -c 200 "$WORK/body")"
+  fi
+}
+same_report() { # same_report <label> <id>
+  if [ "$REPORT_ID" = "$2" ]; then
+    pass=$((pass + 1)); echo "ok    $1"
+  else
+    fail=$((fail + 1)); echo "FAIL  $1: expected deliverable $2, got $REPORT_ID"
+  fi
+}
+OLD_TOKEN=$(new_token "$AUTHOR")
+report "first submission"               201 undefined "$OLD_TOKEN" '"job:11:2026-12-01"'
+FIRST=$REPORT_ID
+report "same key again"                 200 true      "$OLD_TOKEN" '"job:11:2026-12-01"'
+same_report "returns the first report" "$FIRST"
+TOKEN=$(new_token "$AUTHOR")
+report "old token stops working"        403 undefined "$OLD_TOKEN" '"job:11:2026-12-01"'
+report "same key, regenerated token"    200 true      "$TOKEN" '"job:11:2026-12-01"'
+same_report "returns the first report" "$FIRST"
+report "same key, another member"       201 undefined "$(new_token "$OTHER")" '"job:11:2026-12-01"'
+report "no key"                         201 undefined "$TOKEN" ""
+report "no key again"                   201 undefined "$TOKEN" ""
+report "empty key"                      400 undefined "$TOKEN" '""'
+report "null key"                       400 undefined "$TOKEN" null
+report "number as key"                  400 undefined "$TOKEN" 42
 
 echo
 echo "passed $pass, failed $fail"

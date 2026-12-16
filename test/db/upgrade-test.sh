@@ -6,6 +6,7 @@
 #      → check-schema must FAIL and name the migrations to run → apply each of them
 #      TWICE (migrations must be idempotent) → check-schema passes.
 #   3. Runs test/db/gate-check.js (email notification rules) on the upgraded DB.
+#   4. Runs test/db/external-id-check.js (work-report keys) on both DBs.
 #
 # Needs: mysql client, node with this repo's node_modules, git history for BASE_REF.
 # Env:   DB_HOST (127.0.0.1) DB_PORT (3306) DB_USER (root) DB_PASSWORD
@@ -56,6 +57,11 @@ DB_NAME=owt_test_upgrade node scripts/check-schema.js
 echo
 echo "== 3. Email notification rules on the upgraded database"
 DB_NAME=owt_test_upgrade node test/db/gate-check.js
+
+echo
+echo "== 4. Work-report keys on the fresh and the upgraded database"
+DB_NAME=owt_test_fresh node test/db/external-id-check.js
+DB_NAME=owt_test_upgrade node test/db/external-id-check.js
 
 echo
 echo "✅ install + upgrade test passed"
