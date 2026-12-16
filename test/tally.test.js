@@ -64,13 +64,13 @@ test('a copy made just after midnight is still a copy', () => {
 
 // ---- pull requests and squash commits
 
-test('PR commits are ignored unless the member counts them; then the squash is skipped', () => {
+test('PR commits count and their squash is skipped; with PR commits off, only the squash counts', () => {
   const items = [
     commit('09:00', 'step 1', { pullRequest: 7 }), commit('10:00', 'step 2', { pullRequest: 7 }),
     commit('15:00', 'Add search (#7)\n\n* step 1')
   ];
-  assert.deepStrictEqual(titles(countableItems(items)), ['Add search (#7)']);
-  assert.deepStrictEqual(titles(countableItems(items, { countPullRequestCommits: true })), ['step 1', 'step 2']);
+  assert.deepStrictEqual(titles(countableItems(items)), ['step 1', 'step 2']);
+  assert.deepStrictEqual(titles(countableItems(items, { countPullRequestCommits: false })), ['Add search (#7)']);
 });
 
 test('a squash landing on a later run is skipped when the PR was counted before', () => {
@@ -79,7 +79,12 @@ test('a squash landing on a later run is skipped when the PR was counted before'
   assert.strictEqual(countableItems(squash, { ...options, countedPullRequests: ['Example/Web#7'] }).length, 0);
   assert.strictEqual(countableItems(squash, { ...options, countedPullRequests: ['example/api#7'] }).length, 1, 'other repo');
   assert.strictEqual(countableItems(squash, options).length, 1, 'PR never counted: keep the work');
-  assert.strictEqual(countableItems(squash, { countedPullRequests: ['example/web#7'] }).length, 1, 'PR commits off');
+  assert.strictEqual(countableItems(squash, { countPullRequestCommits: false, countedPullRequests: ['example/web#7'] }).length, 1, 'PR commits off');
+});
+
+test('commits on an unmerged PR and merge commits count like any other', () => {
+  const items = [commit('09:00', 'draft', { pullRequest: 8 }), commit('11:00', 'Merge pull request #7 from example/search')];
+  assert.deepStrictEqual(minutes(items), [35, 35]);
 });
 
 test('only a trailing (#N) marks a squash commit', () => {

@@ -13,8 +13,9 @@
  *
  * Rules, in the order they apply:
  *   1. The same commit (SHA) or issue (repo#number) counts once.
- *   2. When PR commits are counted, the squash commit that lands for such a PR
- *      (subject ends "(#N)") is skipped, and so is a rebased copy.
+ *   2. Every commit counts the same: merge commits, and commits on pull requests
+ *      whether merged or not. Only the squash commit that lands for a counted PR
+ *      (subject ends "(#N)") is skipped, and a rebased copy: it's the same work.
  *   3. The same subject committed to two repos within 10 minutes counts once.
  *   4. Days are the instance's, and only finished days count.
  *   5. An item is worth its kind's minutes, or only the gap to the day's next
@@ -97,12 +98,12 @@ function compareItems(a, b) {
  *
  * @param {object[]} items
  * @param {object} [options]
- * @param {boolean} [options.countPullRequestCommits] default false: default branch only
+ * @param {boolean} [options.countPullRequestCommits] default true; false: default branch only
  * @param {Iterable<string>} [options.countedPullRequests] 'owner/name#N' of PRs whose
  *   commits were counted on an earlier run. A squash commit can land weeks later,
  *   when those commits are no longer in `items`.
  */
-function countableItems(items, { countPullRequestCommits = false, countedPullRequests = [] } = {}) {
+function countableItems(items, { countPullRequestCommits = true, countedPullRequests = [] } = {}) {
   const fromPullRequest = i => i.pullRequest !== undefined && i.pullRequest !== null;
   const all = items.map(parseItem)
     .filter(i => countPullRequestCommits || !fromPullRequest(i))
