@@ -27,6 +27,7 @@ const CROSS_REPO_WINDOW_MS = 10 * 60 * 1000;
 const MAX_COMMITS_LISTED = 20;
 const MAX_ISSUES_LISTED = 10;
 const MAX_TITLE_CHARS = 120;
+const MAX_SUBJECT_CHARS = 250; // fits tally_items.title, so stored and fetched subjects compare equal
 const HOUR_MS = 60 * 60 * 1000;
 
 // ---------------------------------------------------------------- days
@@ -69,15 +70,24 @@ function startOfDay(day, timezone) {
 /** The instants a day covers, `end` excluded. 23 or 25 hours long when clocks change. */
 function dayWindow(day, timezone) {
   const start = startOfDay(day, timezone);
-  const next = new Date(Date.parse(`${day}T00:00:00Z`) + 24 * HOUR_MS).toISOString().slice(0, 10);
-  return { start, end: startOfDay(next, timezone) };
+  return { start, end: startOfDay(addDays(day, 1), timezone) };
+}
+
+function addDays(day, n) {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + n * 24 * HOUR_MS).toISOString().slice(0, 10);
 }
 
 // ------------------------------------------------- what counts, and once
 
-const subjectOf = title => String(title || '').split('\n')[0].replace(/\s+/g, ' ').trim();
+const subjectOf = title => [...String(title || '').split('\n')[0].replace(/\s+/g, ' ').trim()]
+  .slice(0, MAX_SUBJECT_CHARS).join('').trim();
 const repoKey = repo => repo.toLowerCase(); // GitHub repo names ignore case
 const pullRequestKey = (repo, number) => `${repoKey(repo)}#${number}`;
+
+/** What makes an item the same item wherever it is listed (tally_items.item_key). */
+function itemKey(item) {
+  return item.kind === 'commit' ? `commit ${item.ref}` : `issue ${repoKey(item.repo)}#${item.ref}`;
+}
 
 function parseItem(item) {
   const at = new Date(item.at);
@@ -99,52 +109,52 @@ function compareItems(a, b) {
  * @param {object[]} items
  * @param {object} [options]
  * @param {boolean} [options.countPullRequestCommits] default true; false: default branch only
+ * @param {object[]} [options.counted] items counted on earlier runs. They are not
+ *   returned, and whatever repeats them isn't either.
  * @param {Iterable<string>} [options.countedPullRequests] 'owner/name#N' of PRs whose
  *   commits were counted on an earlier run. A squash commit can land weeks later,
  *   when those commits are no longer in `items`.
  */
-function countableItems(items, { countPullRequestCommits = true, countedPullRequests = [] } = {}) {
+function countableItems(items, { countPullRequestCommits = true, counted = [], countedPullRequests = [] } = {}) {
   const fromPullRequest = i => i.pullRequest !== undefined && i.pullRequest !== null;
+  const before = counted.map(parseItem).sort(compareItems);
   const all = items.map(parseItem)
     .filter(i => countPullRequestCommits || !fromPullRequest(i))
     .sort(compareItems);
 
-  // PR commits first: a commit that is in a PR and on the default branch is the
-  // PR's own commit, never the squash commit for one.
-  const unique = new Map();
+  // Rules 1 and 2. A rebase (or a force-pushed PR) makes new SHAs but keeps the
+  // subject and the author date. PR commits go first: a commit that is in a PR
+  // and on the default branch is the PR's own commit, never its squash commit.
+  const sameChange = i => `${repoKey(i.repo)} ${i.at.getTime()} ${i.title}`;
+  const seen = new Set(before.flatMap(i => (i.kind === 'commit' ? [itemKey(i), sameChange(i)] : [itemKey(i)])));
+  const pullRequests = new Set(countPullRequestCommits ? [...countedPullRequests].map(k => k.toLowerCase()) : []);
+  for (const i of all.filter(fromPullRequest)) pullRequests.add(pullRequestKey(i.repo, i.pullRequest));
+  const kept = [];
   for (const item of [...all.filter(fromPullRequest), ...all.filter(i => !fromPullRequest(i))]) {
-    const key = item.kind === 'commit' ? `commit ${item.ref}` : `issue ${repoKey(item.repo)}#${item.ref}`;
-    if (!unique.has(key)) unique.set(key, item);
-  }
-  let kept = [...unique.values()].sort(compareItems);
-
-  if (countPullRequestCommits) {
-    const pullRequests = new Set([...countedPullRequests].map(k => k.toLowerCase()));
-    const prCommits = new Set(); // a rebase keeps the subject and the author date
-    const rebaseKey = i => `${repoKey(i.repo)} ${i.at.getTime()} ${i.title}`;
-    for (const i of all.filter(fromPullRequest)) {
-      pullRequests.add(pullRequestKey(i.repo, i.pullRequest));
-      prCommits.add(rebaseKey(i));
+    if (seen.has(itemKey(item))) continue;
+    if (item.kind === 'commit') {
+      if (seen.has(sameChange(item))) continue;
+      const squashOf = !fromPullRequest(item) && item.title.match(/\(#(\d+)\)$/);
+      if (squashOf && pullRequests.has(pullRequestKey(item.repo, squashOf[1]))) continue;
+      seen.add(sameChange(item));
     }
-    kept = kept.filter(i => {
-      if (i.kind !== 'commit' || fromPullRequest(i)) return true;
-      const squashOf = i.title.match(/\(#(\d+)\)$/);
-      if (squashOf && pullRequests.has(pullRequestKey(i.repo, squashOf[1]))) return false;
-      return !prCommits.has(rebaseKey(i));
-    });
+    seen.add(itemKey(item));
+    kept.push(item);
   }
 
-  // Each commit stands for at most one copy per other repo, so two separate
+  // Rule 3. Each commit stands for at most one copy per other repo, so two separate
   // commits called "wip" in the other repo aren't both taken for copies of one.
   const originals = new Map(); // subject → [{ item, copiedTo }]
-  return kept.filter(item => {
+  const addOriginal = item => originals.set(item.title,
+    [...(originals.get(item.title) || []), { item, copiedTo: new Set() }]);
+  before.filter(i => i.kind === 'commit').forEach(addOriginal);
+  return kept.sort(compareItems).filter(item => {
     if (item.kind !== 'commit' || !item.title) return true;
     const repo = repoKey(item.repo);
-    const sameSubject = originals.get(item.title) || [];
-    const original = sameSubject.find(o => repoKey(o.item.repo) !== repo && !o.copiedTo.has(repo)
-      && item.at - o.item.at <= CROSS_REPO_WINDOW_MS);
+    const original = (originals.get(item.title) || []).find(o => repoKey(o.item.repo) !== repo
+      && !o.copiedTo.has(repo) && Math.abs(item.at - o.item.at) <= CROSS_REPO_WINDOW_MS);
     if (original) { original.copiedTo.add(repo); return false; }
-    originals.set(item.title, [...sameSubject, { item, copiedTo: new Set() }]);
+    addOriginal(item);
     return true;
   });
 }
@@ -154,16 +164,29 @@ function countableItems(items, { countPullRequestCommits = true, countedPullRequ
 /**
  * Adds `minutes` to one day's items (rule 5), oldest first. Whole minutes, so
  * the lines of a report add up to its total.
+ *
+ * `counted` are items of the same day already credited (with their `minutes`).
+ * Items found late then get only what they add: if a 9:00 commit was credited
+ * 35 minutes and one from 9:10 turns up, the day is worth 45, so it gets 10.
  */
-function creditMinutes(items, { minutesPerCommit = DEFAULT_MINUTES.commit, minutesPerIssue = DEFAULT_MINUTES.issue } = {}) {
-  const sorted = [...items].sort(compareItems);
-  return sorted.map((item, i) => {
+function creditMinutes(items, { minutesPerCommit = DEFAULT_MINUTES.commit, minutesPerIssue = DEFAULT_MINUTES.issue, counted = [] } = {}) {
+  const before = new Set(counted);
+  const sorted = [...items, ...counted].sort(compareItems);
+  const credited = [];
+  let overpaid = 0; // minutes a counted item got that now belong to the items after it
+  sorted.forEach((item, i) => {
     const full = item.kind === 'commit' ? minutesPerCommit : minutesPerIssue;
     const next = sorted[i + 1];
-    if (!next) return { ...item, minutes: full };
-    const gap = Math.round((next.at - item.at) / 60000);
-    return { ...item, minutes: Math.min(full, Math.max(gap, MIN_CREDIT_MINUTES)) };
+    const gap = next ? Math.round((next.at - item.at) / 60000) : Infinity;
+    const worth = Math.min(full, Math.max(gap, MIN_CREDIT_MINUTES));
+    if (before.has(item)) {
+      overpaid = Math.max(0, item.minutes - worth);
+    } else {
+      credited.push({ ...item, minutes: Math.max(0, worth - overpaid) });
+      overpaid = Math.max(0, overpaid - worth);
+    }
   });
+  return credited;
 }
 
 /**
@@ -183,6 +206,7 @@ function creditMinutes(items, { minutesPerCommit = DEFAULT_MINUTES.commit, minut
 function tallyDays(items, { timezone, now, startDate, ...options }) {
   if (!timezone) throw new Error('timezone is required');
   const today = dayOf(now, timezone);
+  const counted = (options.counted || []).map(parseItem);
   const days = new Map();
   for (const item of countableItems(items, options)) {
     const day = dayOf(item.at, timezone);
@@ -191,9 +215,37 @@ function tallyDays(items, { timezone, now, startDate, ...options }) {
     days.get(day).push(item);
   }
   return [...days].sort(([a], [b]) => (a < b ? -1 : 1)).map(([day, dayItems]) => {
-    const credited = creditMinutes(dayItems, options);
+    const credited = creditMinutes(dayItems, { ...options, counted: counted.filter(i => dayOf(i.at, timezone) === day) });
     return { day, minutes: credited.reduce((sum, i) => sum + i.minutes, 0), items: credited };
   });
+}
+
+/**
+ * What one member's next reports are, given what was counted and reported before.
+ *
+ * A day is reported once. Work from a day already reported (pushed late) goes
+ * into the next report, yesterday's. If that has been sent too, it waits: the
+ * caller stores it without a report and passes it in `waiting` next time.
+ *
+ * @param {object[]} items fetched activity; what was counted before may be in it
+ * @param {object} options tallyDays() options, plus:
+ * @param {Set<string>} [options.reportedDays] days this member has a report for
+ * @param {object[]} [options.waiting] those of `counted` that are in no report yet
+ * @returns {{reports: {day: string, minutes: number, items: object[]}[], waiting: object[]}}
+ *   `waiting`: new and old items that still have to wait.
+ */
+function planReports(items, { reportedDays = new Set(), waiting = [], ...options }) {
+  const days = tallyDays(items, options);
+  const reports = days.filter(d => !reportedDays.has(d.day));
+  const late = [...waiting, ...days.filter(d => reportedDays.has(d.day)).flatMap(d => d.items)];
+  const yesterday = addDays(dayOf(options.now, options.timezone), -1);
+  if (!late.length || reportedDays.has(yesterday)) return { reports, waiting: late };
+
+  const own = reports.find(d => d.day === yesterday);
+  const lateMinutes = late.reduce((sum, i) => sum + i.minutes, 0);
+  if (!own && !lateMinutes) return { reports, waiting: late }; // nothing to credit yet
+  const next = { day: yesterday, minutes: (own ? own.minutes : 0) + lateMinutes, items: [...late, ...(own ? own.items : [])] };
+  return { reports: [...reports.filter(d => d !== own), next], waiting: [] };
 }
 
 // -------------------------------------------------------------- report
@@ -214,7 +266,8 @@ function duration(minutes) {
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
 
 /**
- * The report for one day of tallyDays().
+ * The report for one day of tallyDays() or planReports(). Items from an earlier
+ * day are shown with their own date.
  *
  * @param {{day: string, minutes: number, items: object[]}} tally
  * @param {object} options
@@ -253,7 +306,9 @@ function buildReport({ day, minutes, items }, { timezone, hourlyRate, currency =
     if (!list.length) return;
     lines.push('', `**${heading}** (times in ${plainText(timezone)})`, '');
     for (const i of list.slice(0, max)) {
-      lines.push(`- ${timeOf(i.at, timezone)} ${link(i)} ${plainText(i.title) || '(no title)'} — ${duration(i.minutes)}`);
+      const itemDay = dayOf(i.at, timezone);
+      const late = itemDay !== day;
+      lines.push(`- ${late ? `${itemDay} ` : ''}${timeOf(i.at, timezone)} ${link(i)} ${plainText(i.title) || '(no title)'} — ${duration(i.minutes)}${late ? ' (added late)' : ''}`);
     }
     if (list.length > max) lines.push(`- …and ${list.length - max} more, included in the time above`);
   };
@@ -266,4 +321,7 @@ function buildReport({ day, minutes, items }, { timezone, hourlyRate, currency =
   return { title: `GitHub work ${day}`, content: lines.join('\n'), date: day, amount };
 }
 
-module.exports = { dayOf, dayWindow, countableItems, creditMinutes, tallyDays, buildReport, DEFAULT_MINUTES, MIN_CREDIT_MINUTES };
+module.exports = {
+  dayOf, dayWindow, addDays, itemKey, pullRequestKey, countableItems, creditMinutes, tallyDays, planReports, buildReport,
+  DEFAULT_MINUTES, MIN_CREDIT_MINUTES, CROSS_REPO_WINDOW_MS
+};
