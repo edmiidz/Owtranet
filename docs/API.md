@@ -612,7 +612,8 @@ Content-Type: application/json
   "investment_category": "sweat_equity",
   "category": "contribution",
   "deliverable_date": "2026-11-24",
-  "tags": ["work-report"]
+  "tags": ["work-report"],
+  "external_id": "activity-report:42:2026-11-24"
 }
 ```
 
@@ -627,6 +628,7 @@ Content-Type: application/json
 | `category` | no | `contribution` (default), `expense`, `customer`, `referral`, `other` |
 | `deliverable_date` | no | `YYYY-MM-DD`, default today |
 | `tags` | no | array of strings; `api-generated` is always added |
+| `external_id` | no, but **every automated sender should set it** | your own key for this report, a string of 1–191 characters. Sending the same key again returns the first report instead of creating another (below) |
 
 \* Give one of them. **If neither matches an active member, the report is
 credited to the System account (user 1), not rejected,** so check
@@ -636,11 +638,40 @@ resubmitting.
 Response `201`:
 `{ success, data: { deliverableId, title, amount, status, category, nominee_user_id, created_via } }`.
 
+#### Safe retries: `external_id`
+
+Give each report a key that comes out the same when you build the report again,
+such as `<integration>:<member id>:<date>`. If a request times out, a job runs
+twice or you lose your record of what was sent, send the report again with the
+same key:
+
+- **First time:** `201`, as above.
+- **Same key again:** `200` with `"duplicate": true` next to `success`, and the
+  existing report in `data` (as it is now, so `status` may already be `approved`;
+  `created_via` is left out). Nothing is created **or updated**, even if the
+  other fields differ. To correct a report, an admin edits it in the web app, or an
+  admin or System-owned token sends `PUT /api/v1/deliverables/:id`.
+  Two requests at the same time are safe too: one gets `201`, the other `200`.
+
+Keys belong to the **token's owner**, not to the token:
+
+- Replacing a token keeps your keys, as long as the new token has the same owner
+  (`api_tokens.created_by`). Regenerating a personal token always does.
+- Everything the same owner sends shares one set of keys. Integration tokens
+  usually all belong to the System account, so **start keys with the
+  integration's name**: two integrations that both use `2026-11-24` would each
+  take the other's report for a duplicate of its own.
+- Another owner's keys never clash with yours.
+
+Keys are compared exactly (upper and lower case differ), after removing spaces
+at either end. An empty or `null` key, or one that isn't a string, is a `400`,
+not ignored. **Deleting a report frees its key**, so a sender that retries will create it again;
+reject a report instead of deleting it if you don't want it back.
+
 Things to know when automating:
 
-- **Submissions are not de-duplicated.** Sending the same report twice creates
-  two deliverables. Keep track of what you've submitted (a state file, or the
-  ids you got back) so a retry or a re-run doesn't double-count.
+- **Without an `external_id`, submissions are not de-duplicated.** Sending the
+  same report twice creates two deliverables, and both can end up counted.
 - **Reports start pending and are reviewed in the Investment Tracker.** API
   reports don't notify admins individually (a busy integration would flood
   them). Note that the default PM2 config runs `owtranet-auto-approve`
