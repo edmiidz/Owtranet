@@ -52,6 +52,15 @@ test('leaves out what is older, and commits with no GitHub account', async () =>
   assert.deepStrictEqual(await fetchActivity(octokit, ['acme/web'], SINCE), []);
 });
 
+test('keeps older commits of a pull request updated since', async () => {
+  const { octokit } = github({
+    '/repos/acme/web/pulls': [[{ number: 7, updated_at: '2026-12-02T00:00:00Z' }]],
+    '/repos/acme/web/pulls/7/commits': [[commit('b1', '2026-11-28T09:00:00Z')]]
+  });
+  const items = await fetchActivity(octokit, ['acme/web'], SINCE);
+  assert.deepStrictEqual(items.map(i => [i.ref, i.pullRequest]), [['b1', 7]]);
+});
+
 test('stops listing pull requests at the first one not updated since', async () => {
   const { octokit, requests } = github({
     '/repos/acme/web/pulls': [
