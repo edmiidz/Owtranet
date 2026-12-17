@@ -134,6 +134,25 @@ const quiet = { log() {}, error() {} };
       assert.deepStrictEqual(await summary(), ['ben 2026-12-01 35']);
     });
 
+    await check('a pull request from before the start date is not counted when it is squash-merged after it', async () => {
+      commit('ben', '2026-11-28T15:00:00Z', 'step', 7);
+      commit('ben', '2026-12-01T15:00:00Z', 'Add search (#7)');
+      commit('ben', '2026-12-01T18:00:00Z', 'other work');
+      await run(DEC2);
+      await run(DEC3);
+      assert.deepStrictEqual(await summary(), ['ben 2026-12-01 35']);
+      assert.doesNotMatch((await reports())[0].content, /Add search/);
+    });
+
+    await check('a squash commit counts if its own commits were pushed too late to count', async () => {
+      await run(DEC2);
+      await run('2026-12-10T12:00:00Z');
+      commit('ben', '2026-12-03T15:00:00Z', 'step', 7);
+      commit('ben', '2026-12-10T15:00:00Z', 'Add search (#7)');
+      await run('2026-12-11T12:00:00Z');
+      assert.deepStrictEqual(await summary(), ['ben 2026-12-10 35']);
+    });
+
     await check('a GitHub username moving to another member does not credit its work again', async () => {
       commit('ben', '2026-12-01T15:00:00Z', 'work');
       await run(DEC2);

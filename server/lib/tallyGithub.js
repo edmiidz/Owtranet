@@ -56,13 +56,14 @@ async function fetchRepo(octokit, repoName, since) {
     login: i.user?.login?.toLowerCase()
   })));
 
-  return items.filter(i => i.login && new Date(i.at) >= since);
+  return items.filter(i => i.login && (i.pullRequest || new Date(i.at) >= since));
 }
 
 /**
  * @param {import('@octokit/rest').Octokit} octokit
  * @param {string[]} repos 'owner/name'
- * @param {Date} since
+ * @param {Date} since Commits of a pull request updated since then are returned
+ *   whatever their date, so the caller can tell what its squash commit repeats.
  */
 async function fetchActivity(octokit, repos, since) {
   const items = [];

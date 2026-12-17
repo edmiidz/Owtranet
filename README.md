@@ -235,6 +235,8 @@ default**. It covers every active member with a GitHub username on their profile
 - Each piece of work counts once. The squash commit of a pull request whose own
   commits were counted is skipped, and so are rebased copies. The same subject
   committed to two repos within 10 minutes counts once.
+- Nothing from before the start date counts. If a pull request has commits from
+  before it, its squash commit doesn't count either.
 - A commit is worth 35 minutes and an issue 20. If the member's next activity
   comes sooner, only the time in between counts, with a minimum of 5 minutes.
 - A day is reported once it has ended. Commits pushed after that go into the

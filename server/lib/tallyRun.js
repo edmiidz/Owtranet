@@ -142,19 +142,21 @@ async function planAll({ db, octokit, config, now, log, member, since: rescanFro
 
   const members = await loadMembers(db, log);
   const only = member === undefined ? null : findMember(members, member);
-  const fetched = (await fetchActivity(octokit, repos, since))
-    .filter(i => members.has(i.login) && dayOf(i.at, timezone) < today);
+  const activity = (await fetchActivity(octokit, repos, since)).filter(i => members.has(i.login));
+  const fetched = activity.filter(i => new Date(i.at) >= since && dayOf(i.at, timezone) < today);
 
   const [stored] = await db.execute(
     `SELECT ${ITEM_COLUMNS} FROM tally_items WHERE occurred_at >= ? OR report_id IS NULL`, [toMysqlUtc(since)]);
   const owner = new Map(stored.map(i => [itemKey(i), i.userId]));
 
   // PRs whose commits count for anyone: their squash commit counts for no one,
-  // even if it carries another member's name.
+  // even if it carries another member's name. Nor does that of a PR with commits
+  // from before the start date: another counter may have credited those.
   const [storedPulls] = await db.query('SELECT DISTINCT repo, pull_request AS number FROM tally_items WHERE pull_request IS NOT NULL');
   const countedPullRequests = [
     ...storedPulls.map(p => pullRequestKey(p.repo, p.number)),
-    ...fetched.filter(i => i.pullRequest && dayOf(i.at, timezone) >= firstDay).map(i => pullRequestKey(i.repo, i.pullRequest))
+    ...fetched.filter(i => i.pullRequest && dayOf(i.at, timezone) >= firstDay).map(i => pullRequestKey(i.repo, i.pullRequest)),
+    ...activity.filter(i => i.pullRequest && dayOf(i.at, timezone) < startDate).map(i => pullRequestKey(i.repo, i.pullRequest))
   ];
   const [reportRows] = await db.query("SELECT user_id AS userId, DATE_FORMAT(day, '%Y-%m-%d') AS day FROM tally_reports");
 
