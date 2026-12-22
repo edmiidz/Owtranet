@@ -42,6 +42,13 @@ const renderRules = {
   },
 };
 
+// The library gives list text `flex: 1`, i.e. a zero base width. A chat bubble sizes
+// itself to its content, so a message with a list shrank to the width of the "1." and
+// its text ran down the screen one letter per line. Start from the text's own width
+// instead. `flex: 0` is needed: the library's `flex: 1` is merged in underneath, and
+// while it's there Yoga treats an auto flexBasis as 0.
+const listItemContent = { flex: 0, flexGrow: 1, flexShrink: 1, flexBasis: 'auto' };
+
 /**
  * `color` overrides the body/heading text colour — chat bubbles for your own
  * messages are a solid primary fill, so their text has to be white rather than
@@ -62,6 +69,7 @@ export function Markdown({ children, color, fontSize }: { children: string; colo
     fence: { backgroundColor: t.chip, color: t.text, borderRadius: 8, padding: 10, borderColor: t.border },
     blockquote: { backgroundColor: t.chip, borderLeftColor: t.primary, borderLeftWidth: 3, padding: 8 },
     bullet_list: { marginBottom: 6 }, ordered_list: { marginBottom: 6 },
+    bullet_list_content: listItemContent, ordered_list_content: listItemContent,
     table: { borderColor: t.border }, th: { padding: 6 }, td: { padding: 6 }, tr: { borderColor: t.border },
     hr: { backgroundColor: t.border },
   } as any;

@@ -110,7 +110,7 @@ export default function GroupChatScreen() {
               return (
                 <Pressable onLongPress={() => showMessageActions({ content: item.is_deleted ? '' : item.content, onReply: () => { if (editing) cancelEdit(); setReplyTo(item); }, onEdit: mine && !item.is_deleted ? () => startEdit(item) : undefined })} style={{ flexDirection: 'row', gap: 8, marginBottom: 10, alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '85%' }}>
                   {!mine ? <Avatar uri={item.sender_avatar_url} name={item.sender_name} size={28} /> : null}
-                  <View>
+                  <View style={{ flexShrink: 1 }}>
                     {!mine ? <Text style={{ color: t.muted, fontSize: 12, marginBottom: 2 }}>{item.sender_name}</Text> : null}
                     <View style={{ backgroundColor: mine ? t.primary : t.card, borderRadius: 14, padding: 10, borderWidth: mine ? 0 : 1, borderColor: t.border }}>
                       {item.reply_to_content ? <Text style={{ color: mine ? '#dbeafe' : t.muted, fontSize: 12, fontStyle: 'italic', marginBottom: 4 }} numberOfLines={2}>↪ {item.reply_to_sender_name}: {item.reply_to_content}</Text> : null}
