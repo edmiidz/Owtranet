@@ -1257,8 +1257,8 @@ Markdown formatting & keyboard shortcuts:
                   ul: ({ children }) => (
                     <ul className="space-y-2 my-4">{children}</ul>
                   ),
-                  ol: ({ children }) => (
-                    <ol className="space-y-2 my-4">{children}</ol>
+                  ol: ({ children, start }) => (
+                    <ol start={start} className="space-y-2 my-4">{children}</ol>
                   ),
                   li: ({ children }) => (
                     <li className="text-gray-700 leading-relaxed">{children}</li>

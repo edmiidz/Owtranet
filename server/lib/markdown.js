@@ -133,7 +133,8 @@ function markdownToHtml(markdown) {
                    'blockquote', 'code', 'pre', 'img', 'strong', 'em', 'br', 'hr',
                    'table', 'thead', 'tbody', 'tr', 'td', 'th', 'iframe', 'div'],
     ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'id', 'target', 'rel',
-                    'width', 'height', 'frameborder', 'allowfullscreen', 'allow', 'scrolling', 'loading', 'data-wiki-title']
+                    'width', 'height', 'frameborder', 'allowfullscreen', 'allow', 'scrolling', 'loading', 'data-wiki-title',
+                    'start'] // <ol start>: a list keeps the number the member typed
   });
 }
 

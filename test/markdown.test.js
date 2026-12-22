@@ -10,6 +10,14 @@ test('markdownToHtml renders, links wiki titles and strips scripts', () => {
   assert.doesNotMatch(html, /script/);
 });
 
+test('markdownToHtml keeps the number an ordered list starts at', () => {
+  assert.match(markdownToHtml('7. Example answer'), /<ol start="7">\s*<li>Example answer<\/li>/);
+  assert.match(markdownToHtml('7) Example answer'), /<ol start="7">\s*<li>Example answer<\/li>/);
+  // A list that resumes after a paragraph
+  const html = markdownToHtml('1. One\n2. Two\n\nA paragraph.\n\n3. Three');
+  assert.deepStrictEqual(html.match(/<ol[^>]*>/g), ['<ol>', '<ol start="3">']);
+});
+
 test('generateSlug', () => {
   assert.strictEqual(generateSlug('Hello, Big World!'), 'hello-big-world');
 });
