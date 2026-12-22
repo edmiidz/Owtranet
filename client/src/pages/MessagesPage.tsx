@@ -17,6 +17,8 @@ const mergeLatest = (prev: DirectMessage[], latest: DirectMessage[]): DirectMess
   return [...prev.filter(m => m.id < oldestFetched), ...latest];
 };
 
+const MESSAGE_POLL_MS = 5000;
+
 interface Conversation {
   conversation_id: number;
   updated_at: string;
@@ -59,6 +61,9 @@ const MessagesPage: React.FC = () => {
   const atBottomRef = useRef(true);
   const prependAnchorRef = useRef<{ height: number; top: number } | null>(null);
   const loadedConversationRef = useRef<number | null>(null);
+  // The list as last rendered, so a poll can tell whether it changed meanwhile.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
 
@@ -129,18 +134,49 @@ const MessagesPage: React.FC = () => {
     setLastMessageCount(messages.length);
   }, [messages, lastMessageCount]);
 
-  // Poll for new messages when page is not visible
+  // Keep the open thread current: new messages, edits, deletions and likes.
+  // It also polls while the tab is hidden, for the notification sound, but
+  // messages only count as read once the tab is visible.
   useEffect(() => {
     if (!selectedConversation || selectedConversation === -1) return;
-    
-    const pollInterval = setInterval(() => {
-      if (document.hidden) {
-        loadMessages(selectedConversation);
+    const conversationId = selectedConversation;
+    let cancelled = false;
+    let inFlight = false;
+
+    const refresh = async () => {
+      if (inFlight || loadedConversationRef.current !== conversationId) return;
+      inFlight = true;
+      const before = messagesRef.current;
+      try {
+        const latest: DirectMessage[] = await messagesApi.getMessages(conversationId);
+        if (cancelled) return;
+        setMessages(prev => {
+          // Something was sent, edited, deleted or paged in while this request
+          // was out, so its rows may be older than ours. The next poll catches up.
+          if (prev !== before) return prev;
+          const merged = mergeLatest(prev, latest);
+          return JSON.stringify(merged) === JSON.stringify(prev) ? prev : merged;
+        });
+        if (!document.hidden && latest.some(m => m.recipient_id === currentUser?.id && !m.is_read)) {
+          await messagesApi.markAsRead(conversationId);
+          notifyBadgesChanged();
+        }
+      } catch {
+        // Keep what is on screen; the next poll retries.
+      } finally {
+        inFlight = false;
       }
-    }, 5000); // Check every 5 seconds when page is hidden
-    
-    return () => clearInterval(pollInterval);
-  }, [selectedConversation]);
+    };
+
+    const onVisible = () => { if (!document.hidden) refresh(); };
+    const timer = setInterval(refresh, MESSAGE_POLL_MS);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [selectedConversation, currentUser?.id]);
 
   useEffect(() => {
     if (!agentTyping) return;
@@ -362,6 +398,7 @@ const MessagesPage: React.FC = () => {
       // If this was a new conversation (id = -1), update with real conversation ID
       if (selectedConversation === -1) {
         setSelectedConversation(response.conversation_id);
+        loadedConversationRef.current = response.conversation_id;
         // Reload conversations to get the new one
         await loadConversations();
       }
