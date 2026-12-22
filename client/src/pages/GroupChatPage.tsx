@@ -477,7 +477,7 @@ const GroupChatPage: React.FC = () => {
                                 <span className="text-xs text-gray-500" title={new Date(message.created_at).toLocaleString()}>
                                   {formatWhen(message.created_at)}
                                 </span>
-                                {message.is_edited && (
+                                {!!message.is_edited && (
                                   <span className="text-xs text-gray-400 italic" title={editedTitle(message.edited_at)}>
                                     (edited)
                                   </span>
