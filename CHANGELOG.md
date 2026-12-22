@@ -258,6 +258,11 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 
 ### Fixes
 
+- **Chat messages with a list are readable in the mobile app.** A direct or group
+  message containing a numbered or bulleted list shrank to a sliver, with its text
+  running down the screen one letter per line over the messages below. Needs a new
+  build of the app.
+
 - **Long comments can be edited.** Saving an edit to a comment longer than
   2,000 characters failed with "Failed to edit comment" (HTTP 400), although
   comments of any length could be posted. AI agent replies are usually longer.
