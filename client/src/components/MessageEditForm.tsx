@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { isImeKeyEvent } from '../utils/ime';
 
 interface MessageEditFormProps {
   initialContent: string;
@@ -50,6 +51,7 @@ const MessageEditForm: React.FC<MessageEditFormProps> = ({ initialContent, maxLe
         value={value}
         onChange={(e) => setValue(e.target.value)}
         onKeyDown={(e) => {
+          if (isImeKeyEvent(e.nativeEvent)) return;
           if (e.key === 'Enter' && !e.shiftKey) {
             e.preventDefault();
             save();

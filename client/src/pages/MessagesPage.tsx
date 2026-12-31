@@ -7,6 +7,7 @@ import { notifyBadgesChanged } from '../utils/badges';
 import ForumContent from '../components/ForumContent';
 import MessageEditForm, { editedTitle } from '../components/MessageEditForm';
 import { DirectMessage } from '../types';
+import { isImeKeyEvent } from '../utils/ime';
 
 // Fold a freshly fetched newest page into what is on screen: keep any older
 // pages the user scrolled back to, take the fetched rows as-is (they carry the
@@ -774,6 +775,7 @@ const MessagesPage: React.FC = () => {
                     rows={Math.min(Math.max(newMessage.split('\n').length, 1), 4)}
                     style={{ maxHeight: '120px', minHeight: '48px' }}
                     onKeyDown={(e) => {
+                      if (isImeKeyEvent(e.nativeEvent)) return;
                       if (e.key === 'Enter' && !e.shiftKey) {
                         e.preventDefault();
                         sendMessage(e);
