@@ -19,6 +19,7 @@ import { groupChatApi } from '../utils/api';
 import { notifyBadgesChanged } from '../utils/badges';
 import { useAuthStore } from '../stores/authStore';
 import type { GroupChatMessage, Group } from '../types';
+import { isImeKeyEvent } from '../utils/ime';
 
 const MAX_MESSAGE_LENGTH = 2000;
 const MESSAGE_POLL_MS = 5000;
@@ -216,7 +217,8 @@ const GroupChatPage: React.FC = () => {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+    if (isImeKeyEvent(e.nativeEvent)) return;
+    if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       send();
     } else if (e.key === 'Escape' && replyTo) {

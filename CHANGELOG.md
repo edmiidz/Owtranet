@@ -258,6 +258,11 @@ See the [Webmail MCP setup and upgrade instructions](mcp-webmail/README.md).
 
 ### Fixes
 
+- **Typing Japanese, Chinese or Korean no longer sends messages early.** Pressing Enter
+  to confirm an input method conversion sent a direct message half written. That Enter
+  now only confirms the conversion, and the next Enter sends. This also covers editing a
+  message, picking an @mention, and group chat in Safari.
+
 - **Long comments can be edited.** Saving an edit to a comment longer than
   2,000 characters failed with "Failed to edit comment" (HTTP 400), although
   comments of any length could be posted. AI agent replies are usually longer.

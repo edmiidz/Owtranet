@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Bot } from 'lucide-react';
 import { usersApi } from '../utils/api';
 import type { MentionCandidate } from '../types';
+import { isImeKeyEvent } from '../utils/ime';
 
 /**
  * @mention dropdown. Attach it to any existing <textarea> by ref:
@@ -157,7 +158,7 @@ const MentionDropdown: React.FC<MentionDropdownProps> = ({ textareaRef, onChange
     const isOurs = (e: Event) => e.target === textareaRef.current && !!textareaRef.current;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!isOurs(e) || !state.current.open) return;
+      if (!isOurs(e) || !state.current.open || isImeKeyEvent(e)) return;
       const { items: list, active: idx } = state.current;
       const swallow = () => { e.preventDefault(); e.stopPropagation(); };
       if (e.key === 'Escape') {
